@@ -109,11 +109,13 @@ export type Conversation = {
   title: string;
   handles: string[];
   service: string;
+  group: boolean;
   count: number;
   last_date: number;
   last_text: string;
 };
-export type MessageAttachment = { name: string; mime: string; size: number; path: string };
+export type MessageAttachment = { name: string; mime: string; size: number; domain: string; path: string };
+export type ChatSource = "messages" | "whatsapp";
 export type Message = {
   id: number;
   date: number;
@@ -211,14 +213,14 @@ export const api = {
   backupList: (id: string, domain: string, dir: string) => invoke<BEntry[]>("backup_list", { id, domain, dir }),
   backupExport: (id: string, items: [string, string][], dest: string, opId: string) =>
     invoke<string>("backup_export", { id, items, dest, opId }),
-  backupContents: (id: string) => invoke<{ messages: boolean; contacts: boolean }>("backup_contents", { id }),
+  backupContents: (id: string) => invoke<{ messages: boolean; whatsapp: boolean; contacts: boolean }>("backup_contents", { id }),
   backupContacts: (id: string) => invoke<Contact[]>("backup_contacts", { id }),
   backupSaveContacts: (id: string, path: string, format: "vcf" | "csv") =>
     invoke<string>("backup_save_contacts", { id, path, format }),
-  backupConversations: (id: string) => invoke<Conversation[]>("backup_conversations", { id }),
-  backupMessages: (id: string, chat: number) => invoke<Message[]>("backup_messages", { id, chat }),
-  backupExportMessages: (id: string, chats: number[], dest: string, html: boolean, csv: boolean, attachments: boolean, opId: string) =>
-    invoke<string>("backup_export_messages", { id, chats, dest, html, csv, attachments, opId }),
+  backupConversations: (id: string, source: ChatSource) => invoke<Conversation[]>("backup_conversations", { id, source }),
+  backupMessages: (id: string, source: ChatSource, chat: number) => invoke<Message[]>("backup_messages", { id, source, chat }),
+  backupExportMessages: (id: string, source: ChatSource, chats: number[], dest: string, html: boolean, csv: boolean, attachments: boolean, opId: string) =>
+    invoke<string>("backup_export_messages", { id, source, chats, dest, html, csv, attachments, opId }),
 
   startSyslog: (udid: string) => invoke<void>("start_syslog", { udid }),
   stopSyslog: (udid: string) => invoke<void>("stop_syslog", { udid }),

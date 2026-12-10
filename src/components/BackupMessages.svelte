@@ -1,12 +1,13 @@
-<!-- Messages from an open backup: conversations, the selected thread, and export as HTML or CSV with attachments. -->
+<!-- Messages or WhatsApp chats from an open backup: conversations, the selected thread, and export as HTML or CSV with attachments. -->
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { Download, Paperclip } from "@lucide/svelte";
-  import { api, bytes, errText, type Conversation, type Message } from "../lib/api";
+  import { api, bytes, errText, type ChatSource, type Conversation, type Message } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
-  let { id }: { id: string } = $props();
+  let { id, source = "messages" }: { id: string; source?: ChatSource } = $props();
+  let what = $derived(source === "whatsapp" ? "WhatsApp chats" : "messages");
 
   const PAGE = 300;
   let convs = $state<Conversation[]>([]);
@@ -39,7 +40,7 @@
 
   onMount(async () => {
     try {
-      convs = await api.backupConversations(id);
+      convs = await api.backupConversations(id, source);
       if (convs.length) pick(convs[0]);
     } catch (e) {
       error = errText(e);
@@ -52,7 +53,7 @@
     showCount = PAGE;
     threadLoading = true;
     try {
-      msgs = await api.backupMessages(id, c.id);
+      msgs = await api.backupMessages(id, source, c.id);
       threadError = "";
     } catch (e) {
       msgs = [];
@@ -74,16 +75,16 @@
     if (!dest || Array.isArray(dest)) return;
     exporting = null;
     const label = chats.length === 1 ? "Export conversation" : `Export ${chats.length} conversations`;
-    await ui.run(label, (op) => api.backupExportMessages(id, chats, dest, optHtml, optCsv, optAttachments, op));
+    await ui.run(label, (op) => api.backupExportMessages(id, source, chats, dest, optHtml, optCsv, optAttachments, op));
   }
 </script>
 
 {#if error}
   <p class="notice bad">{error}</p>
 {:else if loading}
-  <p class="t-2">Reading messages…</p>
+  <p class="t-2">Reading {what}…</p>
 {:else if !convs.length}
-  <div class="card"><p class="empty">This backup has no messages.</p></div>
+  <div class="card"><p class="empty">This backup has no {what}.</p></div>
 {:else}
   <div class="bar">
     <input type="search" placeholder="Search" bind:value={query} aria-label="Search conversations" />
@@ -133,7 +134,7 @@
             <p class="day t-muted">{dayOf(m)}</p>
           {/if}
           <div class="msg" class:me={m.from_me}>
-            {#if !m.from_me && current.handles.length > 1 && (i === 0 || visible[i - 1].sender !== m.sender)}
+            {#if !m.from_me && current.group && (i === 0 || visible[i - 1].sender !== m.sender)}
               <span class="sender t-muted">{m.sender}</span>
             {/if}
             <div class="bubble">

@@ -31,7 +31,7 @@ Each backup is kept as its own version, so you can go back to last week's copy a
 
 Open a backup, including ones made by Finder, iTunes or Apple Devices, and browse the files inside. Encrypted backups open with their password. Copy out just the files you need; the backup itself never changes.
 
-Read your messages and contacts straight from a backup. Save conversations as a web page or spreadsheet with their photos and attachments, and save contacts as a vCard or spreadsheet.
+Read your messages, WhatsApp chats and contacts straight from a backup. Save conversations as a web page or spreadsheet with their photos and attachments, and save contacts as a vCard or spreadsheet.
 
 ### Your files, both ways
 
@@ -157,13 +157,21 @@ To change the password, select **Change password**. Backups already made keep th
 
 Backups from iOS 10.2 and later can be opened.
 
-### Save messages and contacts
+### Save messages, WhatsApp chats and contacts
 
-1. Open a backup, then select **Messages** or **Contacts**. These tabs appear when the backup holds them.
-2. For messages, select a conversation to read it. Select **Export conversation** or **Export all**, tick **Web page (HTML)**, **Spreadsheet (CSV)** and **Include attachments** as you like, then select **Choose folder…**.
+> [!NOTE]
+> iOS does not let a computer read messages or chats from a connected device. They come from a backup. Back up the device first.
+
+1. Open a backup, then select **Messages**, **WhatsApp** or **Contacts**. These tabs appear when the backup holds them.
+2. For messages or WhatsApp chats, select a conversation to read it. Select **Export conversation** or **Export all**, tick **Web page (HTML)**, **Spreadsheet (CSV)** and **Include attachments** as you like, then select **Choose folder…**.
 3. For contacts, select **Export vCard** or **Export CSV** and choose where to save the file.
 
-Each message export goes into a new folder, with one folder per conversation. Nothing is overwritten.
+Each export goes into a new folder ("Messages - <device>" or "WhatsApp - <device>"), with one folder per conversation. Nothing is overwritten.
+
+WhatsApp chats include photos, videos, voice messages, documents and stickers when the backup holds them. Shared contacts and locations are shown as text. Group events and Status updates are left out.
+
+> [!NOTE]
+> If a backup holds WhatsApp and WhatsApp Business, only WhatsApp is shown.
 
 ### Export a copy of a backup
 
@@ -334,6 +342,7 @@ flowchart LR
 - `backup.rs`: backups, versions, restore and export.
 - `backupread.rs`: opening and unlocking backups, and copying files out of them.
 - `backupdata.rs`: messages and contacts from backups, and their exports.
+- `whatsapp.rs`: WhatsApp chats from backups, shown and exported like messages.
 - `apps.rs`, `tools.rs`: apps, console and crash reports.
 - `appdata.rs`: the portable data folder and settings.
 - `applog.rs`: the log file, `iDeviceX.log`, which trims itself and shows the home folder as `~`.

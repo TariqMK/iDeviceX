@@ -13,6 +13,7 @@ mod ops;
 mod secrets;
 mod tools;
 mod update;
+mod whatsapp;
 
 use appdata::Settings;
 use files::{Copy, UndoEntry};
@@ -843,6 +844,7 @@ async fn backup_export(
 #[derive(Serialize)]
 struct BackupContents {
     messages: bool,
+    whatsapp: bool,
     contacts: bool,
 }
 
@@ -852,6 +854,7 @@ fn backup_contents(state: State<AppState>, id: String) -> R<BackupContents> {
     let s = open_backup(&state, &id)?;
     Ok(BackupContents {
         messages: backupdata::has_messages(&s),
+        whatsapp: whatsapp::has_whatsapp(&s),
         contacts: backupdata::has_contacts(&s),
     })
 }
@@ -895,9 +898,10 @@ async fn backup_save_contacts(
 async fn backup_conversations(
     state: State<'_, AppState>,
     id: String,
+    source: backupdata::Source,
 ) -> R<Vec<backupdata::Conversation>> {
     let s = open_backup(&state, &id)?;
-    tokio::task::spawn_blocking(move || backupdata::conversations(&s, &backupdata::name_book(&s)))
+    tokio::task::spawn_blocking(move || backupdata::chat_list(&s, source, &backupdata::name_book(&s)))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -906,10 +910,11 @@ async fn backup_conversations(
 async fn backup_messages(
     state: State<'_, AppState>,
     id: String,
+    source: backupdata::Source,
     chat: i64,
 ) -> R<Vec<backupdata::Message>> {
     let s = open_backup(&state, &id)?;
-    tokio::task::spawn_blocking(move || backupdata::messages(&s, chat, &backupdata::name_book(&s)))
+    tokio::task::spawn_blocking(move || backupdata::chat_messages(&s, source, chat, &backupdata::name_book(&s)))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -921,6 +926,7 @@ async fn backup_export_messages(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
+    source: backupdata::Source,
     chats: Vec<i64>,
     dest: String,
     html: bool,
@@ -941,6 +947,7 @@ async fn backup_export_messages(
         };
         backupdata::export_messages(
             &s,
+            source,
             &chats,
             Path::new(&dest),
             &opt,

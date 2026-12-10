@@ -1,11 +1,12 @@
 // Reads Messages (sms.db) and Contacts (AddressBook.sqlitedb) from an open backup, and exports
 // them: conversations as HTML and CSV with their attachments, contacts as vCard and CSV.
+// WhatsApp chats (whatsapp.rs) use the same conversation types and the same export.
 // Everything is read in memory; only the exports the user asks for are written.
 
 use chrono::{Local, TimeZone};
 use rusqlite::Connection;
 use rusqlite::types::Value as Sql;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -14,15 +15,16 @@ use tokio_util::sync::CancellationToken;
 use crate::backupread::{Session, safe_name};
 use crate::files::unique_local;
 use crate::ops::CANCELLED;
+use crate::whatsapp;
 
 const HOME: &str = "HomeDomain";
 const MEDIA: &str = "MediaDomain";
 const SMS_DB: &str = "Library/SMS/sms.db";
 const ADDRESS_BOOK: &str = "Library/AddressBook/AddressBook.sqlitedb";
 /// Seconds between 1970-01-01 and 2001-01-01, where Apple's dates start.
-const APPLE_EPOCH: i64 = 978_307_200;
+pub(crate) const APPLE_EPOCH: i64 = 978_307_200;
 
-fn text(v: Sql) -> Option<String> {
+pub(crate) fn text(v: Sql) -> Option<String> {
     match v {
         Sql::Text(s) => Some(s),
         Sql::Integer(i) => Some(i.to_string()),
@@ -34,7 +36,7 @@ fn text(v: Sql) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-fn columns(db: &Connection, table: &str) -> Vec<String> {
+pub(crate) fn columns(db: &Connection, table: &str) -> Vec<String> {
     let Ok(mut st) = db.prepare(&format!("PRAGMA table_info({table})")) else {
         return vec![];
     };
@@ -44,7 +46,7 @@ fn columns(db: &Connection, table: &str) -> Vec<String> {
 }
 
 /// A column if the table has it, otherwise NULL, so one query works across iOS versions.
-fn col(cols: &[String], name: &str, alias: &str) -> String {
+pub(crate) fn col(cols: &[String], name: &str, alias: &str) -> String {
     if cols.iter().any(|c| c.eq_ignore_ascii_case(name)) {
         format!("{alias}.{name}")
     } else {
@@ -236,7 +238,7 @@ fn display_name(p: &Contact) -> String {
 
 /// The key used to match a phone number or email to a contact: the last 9 digits, or the
 /// lower-case email. Good enough to match "+44 7700 900123" and "07700900123".
-fn handle_key(h: &str) -> String {
+pub(crate) fn handle_key(h: &str) -> String {
     if h.contains('@') {
         return h.trim().to_lowercase();
     }
@@ -480,6 +482,8 @@ pub struct Conversation {
     pub title: String,
     pub handles: Vec<String>,
     pub service: String,
+    /// A group chat: messages show who sent them.
+    pub group: bool,
     pub count: u64,
     /// Milliseconds since 1970.
     pub last_date: i64,
@@ -491,7 +495,8 @@ pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub size: u64,
-    /// Path inside the backup's MediaDomain; empty when unknown.
+    /// The file's domain and path inside the backup; the path is empty when unknown.
+    pub domain: String,
     pub path: String,
 }
 
@@ -546,7 +551,7 @@ fn message_text(t: Option<String>, body: Option<Vec<u8>>) -> String {
     s.replace('\u{fffc}', "").trim().to_string()
 }
 
-fn name_for(book: &HashMap<String, String>, handle: &str) -> String {
+pub(crate) fn name_for(book: &HashMap<String, String>, handle: &str) -> String {
     book.get(&handle_key(handle))
         .cloned()
         .unwrap_or_else(|| handle.to_string())
@@ -629,6 +634,7 @@ pub fn conversations(
         out.push(Conversation {
             id,
             title,
+            group: hs.len() > 1,
             handles: hs,
             service,
             count: count as u64,
@@ -715,6 +721,7 @@ pub fn messages(
                     name,
                     mime,
                     size: size.max(0) as u64,
+                    domain: MEDIA.into(),
                     path: attachment_path(&filename),
                 });
             }
@@ -793,7 +800,7 @@ main{{max-width:760px;margin:0 auto;padding:32px 24px}}h1{{font-size:22px;font-w
             last_sender.clear();
         }
         let _ = write!(o, "<div class=\"m{}\">", if m.from_me { " me" } else { "" });
-        if !m.from_me && c.handles.len() > 1 && m.sender != last_sender {
+        if !m.from_me && c.group && m.sender != last_sender {
             let _ = write!(o, "<span class=\"who\">{}</span>", html_escape(&m.sender));
         }
         last_sender = m.sender.clone();
@@ -880,6 +887,42 @@ fn conversation_csv(msgs: &[Message], saved: &Saved) -> String {
     o
 }
 
+/// Where conversations come from: Messages (sms.db) or WhatsApp (ChatStorage.sqlite).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Messages,
+    Whatsapp,
+}
+
+impl Source {
+    fn label(self) -> &'static str {
+        match self {
+            Source::Messages => "Messages",
+            Source::Whatsapp => "WhatsApp",
+        }
+    }
+}
+
+pub fn chat_list(s: &Session, src: Source, book: &HashMap<String, String>) -> Result<Vec<Conversation>, String> {
+    match src {
+        Source::Messages => conversations(s, book),
+        Source::Whatsapp => whatsapp::conversations(s, book),
+    }
+}
+
+pub fn chat_messages(
+    s: &Session,
+    src: Source,
+    chat: i64,
+    book: &HashMap<String, String>,
+) -> Result<Vec<Message>, String> {
+    match src {
+        Source::Messages => messages(s, chat, book),
+        Source::Whatsapp => whatsapp::messages(s, chat, book),
+    }
+}
+
 pub struct ExportOptions {
     pub html: bool,
     pub csv: bool,
@@ -891,6 +934,7 @@ pub struct ExportOptions {
 /// (conversations, messages, attachments saved, attachments missing, the new folder).
 pub fn export_messages(
     s: &Session,
+    src: Source,
     chats: &[i64],
     dest: &Path,
     opt: &ExportOptions,
@@ -898,10 +942,10 @@ pub fn export_messages(
     progress: &dyn Fn(u64, u64, &str),
 ) -> Result<(u64, u64, u64, u64, PathBuf), String> {
     let book = name_book(s);
-    let all = conversations(s, &book)?;
+    let all = chat_list(s, src, &book)?;
     let picked: Vec<&Conversation> = all.iter().filter(|c| chats.contains(&c.id)).collect();
     let total: u64 = picked.iter().map(|c| c.count).sum();
-    let root = unique_local(dest, &safe_name(&format!("Messages - {}", s.device_name)));
+    let root = unique_local(dest, &safe_name(&format!("{} - {}", src.label(), s.device_name)));
     std::fs::create_dir_all(&root)
         .map_err(|e| format!("Could not create {}: {e}", root.display()))?;
     let (mut done, mut saved_n, mut missing, mut exported) = (0u64, 0u64, 0u64, 0u64);
@@ -911,7 +955,7 @@ pub fn export_messages(
             return Err(CANCELLED.into());
         }
         progress(done, total, &c.title);
-        let msgs = messages(s, c.id, &book)?;
+        let msgs = chat_messages(s, src, c.id, &book)?;
         let dir = unique_local(&root, &safe_name(&c.title));
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
@@ -923,14 +967,14 @@ pub fn export_messages(
                     if cancel.is_cancelled() {
                         return Err(CANCELLED.into());
                     }
-                    if a.path.is_empty() || !s.has_file(MEDIA, &a.path) {
+                    if a.path.is_empty() || !s.has_file(&a.domain, &a.path) {
                         missing += 1;
                         continue;
                     }
                     std::fs::create_dir_all(&att_dir)
                         .map_err(|e| format!("Could not create {}: {e}", att_dir.display()))?;
                     let target = unique_local(&att_dir, &safe_name(&a.name));
-                    s.copy_file(MEDIA, &a.path, &target, cancel)?;
+                    s.copy_file(&a.domain, &a.path, &target, cancel)?;
                     let rel = format!(
                         "Attachments/{}",
                         target.file_name().unwrap().to_string_lossy()
@@ -1116,6 +1160,12 @@ pub(crate) mod tests {
                     "Library/SMS/Attachments/ab/01/X/IMG_0001.JPG",
                     b"jpegdata!!".to_vec(),
                 ),
+                (
+                    whatsapp::tests::DOMAIN,
+                    "ChatStorage.sqlite",
+                    bytes_of(&whatsapp::tests::chat_storage()),
+                ),
+                (whatsapp::tests::DOMAIN, whatsapp::tests::PHOTO, b"jpegdata!!".to_vec()),
             ],
             password,
         );
@@ -1198,6 +1248,7 @@ pub(crate) mod tests {
         let ids: Vec<i64> = convs.iter().map(|c| c.id).collect();
         let (n, msgs, saved, missing, root) = export_messages(
             &s,
+            Source::Messages,
             &ids,
             out.path(),
             &opt,
@@ -1227,6 +1278,7 @@ pub(crate) mod tests {
         // Exporting again never overwrites.
         let (.., root2) = export_messages(
             &s,
+            Source::Messages,
             &ids,
             out.path(),
             &opt,

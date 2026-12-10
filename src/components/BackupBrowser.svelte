@@ -1,4 +1,4 @@
-<!-- An open backup: its files, messages and contacts, with copy and export. Unlocks encrypted backups with their password. -->
+<!-- An open backup: its files, messages, WhatsApp chats and contacts, with copy and export. Unlocks encrypted backups with their password. -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
@@ -61,7 +61,7 @@
         if (closed) return void api.backupClose(s.id);
         session = s;
         api.backupContents(s.id).then((c) => {
-          tabs = ["Files", ...(c.messages ? ["Messages"] : []), ...(c.contacts ? ["Contacts"] : [])];
+          tabs = ["Files", ...(c.messages ? ["Messages"] : []), ...(c.whatsapp ? ["WhatsApp"] : []), ...(c.contacts ? ["Contacts"] : [])];
         });
         break;
       } catch (e) {
@@ -157,6 +157,8 @@
     {/if}
     {#if tab === "Messages"}
       <BackupMessages id={session.id} />
+    {:else if tab === "WhatsApp"}
+      <BackupMessages id={session.id} source="whatsapp" />
     {:else if tab === "Contacts"}
       <BackupContacts id={session.id} deviceName={session.device_name} />
     {:else}
