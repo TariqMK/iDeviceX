@@ -1,7 +1,7 @@
 <!-- Device overview: storage and battery gauges, device details and export of the details. -->
 <script lang="ts">
   import { save } from "@tauri-apps/plugin-dialog";
-  import { FileText, Pencil, RefreshCw } from "@lucide/svelte";
+  import { Check, Copy, FileText, Pencil, RefreshCw } from "@lucide/svelte";
   import { api, bytes, errText, type Overview } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
@@ -41,6 +41,21 @@
         ].filter(([, v]) => v) as [string, string][])
       : [],
   );
+
+  // Which row was just copied; its button shows a tick for 1.5 s.
+  let copied = $state<string | null>(null);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function copy(key: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copied = key;
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copied = null), 1500);
+    } catch (e) {
+      ui.tell("Could not copy", errText(e));
+    }
+  }
 
   async function rename() {
     if (!o) return;
@@ -129,7 +144,15 @@
       <table class="list">
         <tbody>
           {#each rows as [k, v]}
-            <tr><td class="t-2 key">{k}</td><td class="mono val">{v}</td></tr>
+            <tr>
+              <td class="t-2 key">{k}</td>
+              <td class="mono val">{v}</td>
+              <td class="copy-cell">
+                <button class="copy" class:done={copied === k} aria-label={`Copy ${k}`} title={copied === k ? "Copied" : "Copy"} onclick={() => copy(k, String(v))}>
+                  {#if copied === k}<Check size={14} strokeWidth={1.5} />{:else}<Copy size={14} strokeWidth={1.5} />{/if}
+                </button>
+              </td>
+            </tr>
           {/each}
         </tbody>
       </table>
@@ -220,5 +243,38 @@
   }
   .val {
     user-select: text;
+  }
+  .copy-cell {
+    width: 40px;
+    text-align: right;
+  }
+  /* Faint until the row is hovered or the button has focus, so the table stays calm. */
+  .copy {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    opacity: 0.35;
+    cursor: pointer;
+    transition: opacity 120ms, background-color 120ms;
+  }
+  tr:hover .copy,
+  .copy:focus-visible,
+  .copy.done {
+    opacity: 1;
+  }
+  .copy:hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .copy {
+      transition: none;
+    }
   }
 </style>
