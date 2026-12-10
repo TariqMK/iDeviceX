@@ -3,6 +3,17 @@
   import { ui } from "../lib/ui.svelte";
 
   let values = $state<Record<string, string>>({});
+  let copied = $state(false);
+
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+      setTimeout(() => (copied = false), 2000);
+    } catch {
+      copied = false;
+    }
+  }
   let first = $state<HTMLElement | null>(null);
 
   $effect(() => {
@@ -30,7 +41,19 @@
     <div role="dialog" aria-modal="true" aria-labelledby="dlg-title">
     <form class="dialog card" onsubmit={submit}>
       <h2 id="dlg-title">{d.title}</h2>
+      {#if d.lead}<p class="lead">{d.lead}</p>{/if}
       {#if d.body}<p class="body">{d.body}</p>{/if}
+      {#if d.copy}
+        <p class="mono copy-text">{d.copy.text}</p>
+        <button type="button" class="btn quiet" onclick={() => copy(d.copy!.text)}>{copied ? "Copied" : d.copy.label}</button>
+      {/if}
+      {#if d.details?.text}
+        <details class="more">
+          <summary>{d.details.summary}</summary>
+          <pre>{d.details.text}</pre>
+        </details>
+      {/if}
+      {#if d.pre}<pre class="pre">{d.pre}</pre>{/if}
       {#each d.fields ?? [] as f, i (f.key)}
         {#if f.type === "checkbox"}
           <label class="check">
@@ -64,6 +87,41 @@
 {/if}
 
 <style>
+  .lead {
+    color: var(--text);
+    margin-top: 8px;
+  }
+  .copy-text {
+    margin: 12px 0 8px;
+    padding: 8px 12px;
+    background: var(--raised);
+    border-radius: 8px;
+    word-break: break-all;
+    user-select: text;
+  }
+  .more {
+    margin-top: 12px;
+    color: var(--text-2);
+  }
+  .more summary {
+    cursor: pointer;
+  }
+  .more pre,
+  .pre {
+    margin-top: 8px;
+    max-height: 280px;
+    overflow: auto;
+    padding: 8px 12px;
+    background: var(--raised);
+    border-radius: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    white-space: pre-wrap;
+    user-select: text;
+  }
+  .pre {
+    max-height: 420px;
+  }
   .check {
     display: flex;
     align-items: center;

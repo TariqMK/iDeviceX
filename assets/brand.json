@@ -1,0 +1,19 @@
+{
+  "name": "iDeviceX",
+  "tagline": "Back up, browse and manage your iPhone.",
+  "subline": "Windows · macOS · Linux",
+  "fonts": {
+    "ui": "-apple-system, BlinkMacSystemFont, \"Segoe UI Variable Text\", \"Segoe UI\", system-ui, Ubuntu, Cantarell, sans-serif",
+    "mono": "ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, \"Segoe UI Mono\", \"DejaVu Sans Mono\", monospace"
+  },
+  "palette": {
+    "background": "#0f0f10",
+    "surface": "#18181a",
+    "border": "rgba(237, 237, 237, 0.08)",
+    "text": "#ededed",
+    "text2": "#a1a1a6",
+    "muted": "#85858b",
+    "accent": "#3fb8aa",
+    "accentLight": "#0f766e"
+  }
+}

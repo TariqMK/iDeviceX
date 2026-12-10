@@ -1,6 +1,7 @@
 [package]
 name = "idevicex"
-version = "0.0.0"
+# The one place the version lives. Release builds overwrite it with the tag on the build machine.
+version = "0.0.0-dev"
 description = "Open-source manager for iPhone and iPad"
 authors = ["iDeviceX contributors"]
 license = "GPL-3.0-or-later"
@@ -51,6 +52,11 @@ aes-kw = { version = "0.2", features = ["alloc"] }
 cbc = "0.1"
 zip = { version = "9", default-features = false }
 keyring = "4"
+log = "0.4"
+# The update check: one HTTPS request, with certificates checked by the operating system
+# (rustls-platform-verifier) and ring for crypto, which idevice already uses.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
 tempfile = "3"

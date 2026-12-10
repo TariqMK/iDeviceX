@@ -1,0 +1,294 @@
+# Builds iDeviceX for Windows x64, macOS Apple Silicon and Linux x64 with Tauri,
+# starts each build once with --self-test, then creates a tagged GitHub release with the downloads attached.
+# Run it by hand from the Actions tab. Pick the branch with "Use workflow from":
+#   main         -> vX.Y.Z, a draft or a published release
+#   other branch -> vX.Y.Z-label.N, a draft or a pre-release (never marked latest)
+#   test         -> any branch: builds and checks all three, attaches the files to the run only.
+#                   No version, tag or release, so a broken first run never uses up a version number.
+#
+# From the template in tariq-project-standards (assets/desktop-release.yml), with the Tauri build steps.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release type
+        type: choice
+        required: true
+        default: draft
+        options:
+          - draft
+          - public
+          - test
+      bump:
+        description: Version increment
+        type: choice
+        required: true
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+
+# Queue runs so two releases can never pick the same version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# ---- Project details -------------------------------------------------------------------------
+env:
+  APP_NAME: iDeviceX
+  NODE_VERSION: "24"
+  # What Tauri (WebKitGTK, GTK, D-Bus) and the AppImage bundler need on Linux.
+  LINUX_PACKAGES: libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libdbus-1-dev patchelf file
+# -----------------------------------------------------------------------------------------------
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+
+      # The Rust build embeds the web files, so build those first.
+      - name: Install and build the interface
+        run: |
+          npm ci
+          npm run check
+          npm run build
+
+      - name: Lint
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run tests
+        working-directory: src-tauri
+        run: cargo test
+
+  version:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # Draft releases are only visible with write access.
+    outputs:
+      tag: ${{ steps.next.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Work out next version
+        id: next
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+          BRANCH: ${{ github.ref_name }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          if [ "$RELEASE" = test ]; then
+            tag="test-${GITHUB_SHA::7}"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "Test build $tag of $BRANCH (no tag or release)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          branch_arg=()
+          if [ "$BRANCH" != main ]; then branch_arg=("$BRANCH"); fi
+          tag=$(
+            {
+              git tag --list
+              gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name'
+            } | bash .github/scripts/next_version.sh "$BUMP" "${branch_arg[@]}"
+          )
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Building $tag as a $RELEASE release ($BUMP)" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows-x64
+            bundle: --no-bundle # A plain .exe with the web files inside.
+          - os: macos-latest
+            target: macos-arm64
+            bundle: --bundles app
+          - os: ubuntu-24.04
+            target: linux-x64
+            bundle: --bundles appimage # One file that runs on most distributions.
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      TARGET: ${{ matrix.target }}
+      RELEASE: ${{ inputs.release }}
+      APPIMAGE_EXTRACT_AND_RUN: 1 # The AppImage tools and the self-test run without FUSE.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install system packages (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
+
+      - name: Check the Mac is Apple Silicon
+        if: runner.os == 'macOS'
+        run: test "$(uname -m)" = arm64
+
+      # Cargo.toml holds the one version. Test builds keep 0.0.0-dev, so they are never mistaken for a release.
+      # Nothing is committed: the change exists only on this runner.
+      - name: Apply the version
+        if: inputs.release != 'test'
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "src-tauri/Cargo.toml";
+            const s = fs.readFileSync(p, "utf8");
+            const n = s.replace(/^version = "0\.0\.0-dev"$/m, `version = "${process.env.TAG.slice(1)}"`);
+            if (n === s) { console.error("::error::The version in Cargo.toml was not changed"); process.exit(1); }
+            fs.writeFileSync(p, n);
+          '
+          grep -m1 '^version = ' src-tauri/Cargo.toml
+
+      - name: Install the interface's packages
+        run: npm ci
+
+      # Writes public/THIRD-PARTY-LICENSES.txt, which the build bundles and Settings > Licences shows.
+      - name: Collect third-party licences
+        run: node scripts/licenses.mjs
+
+      # Tauri runs "npm run build" first, then builds the app.
+      - name: Build
+        run: |
+          npx tauri build --ci ${{ matrix.bundle }}
+          mkdir app
+          case "$RUNNER_OS" in
+            Windows) cp src-tauri/target/release/idevicex.exe "app/$APP_NAME.exe" ;;
+            macOS) cp -R "src-tauri/target/release/bundle/macos/$APP_NAME.app" app/ ;;
+            Linux) cp src-tauri/target/release/bundle/appimage/*.AppImage "app/$APP_NAME.AppImage" ;;
+          esac
+          ls -la app
+
+      # Tauri writes the version as it is; macOS needs plain X.Y.Z, so a branch build's -label.N is left off.
+      # Editing Info.plist breaks the ad-hoc signature, so sign again.
+      - name: Stamp the version and check the icon (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app="app/$APP_NAME.app"
+          plist="$app/Contents/Info.plist"
+          if [ "$RELEASE" != test ]; then
+            v="${TAG#v}"; v="${v%%-*}"
+            plutil -replace CFBundleShortVersionString -string "$v" "$plist"
+            plutil -replace CFBundleVersion -string "$v" "$plist"
+            codesign --force --deep --sign - "$app"
+            codesign --verify --deep --strict "$app"
+          fi
+          ls "$app/Contents/Resources/"*.icns >/dev/null || { echo "::error::The .app has no icon"; exit 1; }
+
+      - name: Check nothing sits beside the executable (Windows, Linux)
+        if: runner.os != 'macOS'
+        run: |
+          test "$(ls app | wc -l)" -eq 1 || { echo "::error::app must hold one file only"; exit 1; }
+
+      # Starts the real build. It proves the bundled web files and licences load and the version is right.
+      # A windowed .exe has no console, so Windows checks the exit code only.
+      - name: Self-test (macOS, Linux)
+        if: runner.os != 'Windows'
+        timeout-minutes: 5
+        run: |
+          case "$RUNNER_OS" in
+            macOS) exe="app/$APP_NAME.app/Contents/MacOS/idevicex" ;;
+            Linux) exe="app/$APP_NAME.AppImage" ;;
+          esac
+          output=$("$exe" --self-test)
+          echo "$output"
+          if [ "$RELEASE" != test ]; then
+            [ "$(tail -n 1 <<< "$output")" = "$APP_NAME $TAG" ] || { echo "::error::Expected '$APP_NAME $TAG'"; exit 1; }
+          fi
+
+      - name: Self-test (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $p = Start-Process "app/$env:APP_NAME.exe" -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
+
+      - name: Package
+        run: |
+          mkdir out
+          name="$APP_NAME-$TAG-$TARGET"
+          case "$RUNNER_OS" in
+            Windows) cp "app/$APP_NAME.exe" "out/$name.exe" ;;
+            macOS) ditto -c -k --keepParent "app/$APP_NAME.app" "out/$name.zip" ;;
+            Linux) tar -czf "out/$name.tar.gz" -C app "$APP_NAME.AppImage" ;;
+          esac
+          ls -la out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: inputs.release != 'test'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+      RELEASE: ${{ inputs.release }}
+      BRANCH: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          pattern: build-*
+          merge-multiple: true
+
+      - name: Create tag and release
+        run: |
+          ls -la out
+          test "$(ls out | wc -l)" -eq 3 || { echo "::error::Expected one file per platform"; exit 1; }
+          # Tag the exact commit that was built, through the API, so it can't land on a newer commit.
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$APP_NAME $TAG" --generate-notes)
+          if [ "$RELEASE" = draft ]; then flags+=(--draft); fi
+          if [ "$BRANCH" != main ]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$TAG" out/* "${flags[@]}"
+          echo "Released $TAG ($RELEASE)" >> "$GITHUB_STEP_SUMMARY"

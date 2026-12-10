@@ -15,7 +15,12 @@ pub fn data_dir() -> PathBuf {
             .unwrap_or(Path::new("."))
             .join(DATA_FOLDER);
     }
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
+    // An AppImage runs from a temporary mount; $APPIMAGE is the real file the user started.
+    let exe = std::env::var_os("APPIMAGE")
+        .filter(|_| cfg!(target_os = "linux"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
     let mut dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     // Inside "X.app/Contents/MacOS": go up to the folder that holds X.app.
     if let Some(app) = dir

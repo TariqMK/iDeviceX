@@ -1,8 +1,9 @@
-<!-- Settings: backup folder, data folder location and About. -->
+<!-- Settings: backup folder, data folder location, privacy and About with View Logs, Report a Problem and Licences. -->
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { FolderOpen, FolderSearch } from "@lucide/svelte";
+  import { Bug, FileText, FolderOpen, FolderSearch, Scale } from "@lucide/svelte";
+  import { help } from "../lib/help";
   import { api, errText, fileManager, type AppInfo } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
@@ -49,16 +50,30 @@
     <section class="block">
       <h2 class="section-title">Privacy</h2>
       <p class="t-2">
-        iDeviceX works offline. It talks only to devices connected to this computer and sends nothing over the internet. It has no accounts, tracking or analytics.
+        iDeviceX works offline. It talks only to devices connected to this computer and has no accounts, tracking or analytics.
+        It goes online only when you select the version number, to ask GitHub for the latest release, and when you choose Report a Problem, which opens GitHub in your browser.
+      </p>
+      <p class="t-2 gap">
+        It keeps a log file, iDeviceX.log, in its data folder. The log records what the app does and any errors, including file names, to help fix problems. It never leaves your computer unless you send it.
       </p>
     </section>
 
     <section class="block">
       <h2 class="section-title">About</h2>
       <p class="t-2">
-        iDeviceX {info.version === "0.0.0" ? "development build" : `v${info.version}`}. Free software under the GNU General Public License v3 or later.
+        iDeviceX v{info.version}{info.version.includes("-") ? (info.version.endsWith("-dev") ? " (development build)" : " (test build)") : ""}. Free software under the GNU General Public License v3 or later.
         iDeviceX is not affiliated with or endorsed by Apple Inc. or DigiDNA. iPhone and iPad are trademarks of Apple Inc.
       </p>
+      <div class="row gap">
+        <button class="btn" title={`Show the log file in ${fileManager === "file manager" ? "the file manager" : fileManager}`} onclick={() => help.viewLogs(info)}>
+          <FileText size={16} strokeWidth={1.5} />View Logs
+        </button>
+        <button class="btn" title="Open a bug report on GitHub with your version filled in" onclick={() => help.reportProblem()}>
+          <Bug size={16} strokeWidth={1.5} />Report a Problem…
+        </button>
+        <button class="btn quiet" onclick={() => help.licences()}><Scale size={16} strokeWidth={1.5} />Licences</button>
+      </div>
+      <p class="t-muted small">Reporting a problem needs a free GitHub account. Nothing is sent until you submit the report there.</p>
     </section>
   {/if}
 </div>
@@ -83,6 +98,14 @@
   }
   .row {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
+  }
+  .gap {
+    margin-top: 12px;
+  }
+  .small {
+    font-size: 12px;
+    margin-top: 8px;
   }
 </style>

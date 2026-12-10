@@ -1,6 +1,27 @@
 // Typed wrappers for the Rust commands, plus formatting helpers.
 
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+
+/** Commands too frequent or too minor to log each success. Failures are always logged. */
+const QUIET = new Set(["log_event", "photo_thumbnails", "app_icons", "undo_info", "backup_size", "app_info"]);
+
+/** Calls a Rust command and writes what happened to the log file. Arguments are never logged. */
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  const t = performance.now();
+  try {
+    const r = await tauriInvoke<T>(cmd, args);
+    if (!QUIET.has(cmd)) logEvent("info", `${cmd} finished in ${Math.round(performance.now() - t)} ms`);
+    return r;
+  } catch (e) {
+    if (cmd !== "log_event") logEvent("warning", `${cmd} failed after ${Math.round(performance.now() - t)} ms: ${errText(e)}`);
+    throw e;
+  }
+}
+
+/** Writes a line to the log file. Never throws. */
+export function logEvent(level: "info" | "warning" | "error", message: string) {
+  tauriInvoke("log_event", { level, message }).catch(() => {});
+}
 
 export type DeviceSummary = {
   udid: string;
@@ -105,6 +126,8 @@ export type Message = {
 export type AppInfo = {
   version: string;
   os: string;
+  os_version: string;
+  log_path: string;
   data_dir: string;
   data_error: string | null;
   settings_warning: string | null;
@@ -112,8 +135,22 @@ export type AppInfo = {
   backup_root: string;
 };
 
+export type UpdateInfo = {
+  current: string;
+  latest: string;
+  url: string;
+  notes: string;
+  case: "newer" | "up_to_date" | "dev_build" | "branch_build";
+  headline: string;
+  detail: string;
+};
+
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
+  checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
+  openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),
+  reportProblem: () => invoke<void>("report_problem"),
+  viewLogs: () => invoke<void>("view_logs"),
   setBackupFolder: (folder: string) => invoke<string>("set_backup_folder", { folder }),
   cancelOp: (opId: string) => invoke<void>("cancel_op", { opId }),
   writeTextFile: (path: string, text: string) => invoke<void>("write_text_file", { path, text }),

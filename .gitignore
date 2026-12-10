@@ -55,3 +55,6 @@ iDeviceX-data/
 # OS clutter
 .DS_Store
 Thumbs.db
+
+# Licence notices, made by scripts/licenses.mjs at release time
+public/THIRD-PARTY-LICENSES.txt

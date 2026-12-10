@@ -11,6 +11,8 @@
   import SettingsPage from "./components/SettingsPage.svelte";
   import OpsPanel from "./components/OpsPanel.svelte";
   import Dialog from "./components/Dialog.svelte";
+  import VersionButton from "./components/VersionButton.svelte";
+  import { help } from "./lib/help";
 
   let info = $state<AppInfo | null>(null);
   let devices = $state<DeviceSummary[]>([]);
@@ -44,8 +46,15 @@
     refresh();
     ui.refreshUndo();
     const un = listen("devices-changed", () => refresh());
+    // macOS menu bar items.
+    const unMenu = listen<string>("menu", (e) => {
+      if (e.payload === "settings") go("settings");
+      else if (e.payload === "view_logs") help.viewLogs(info);
+      else if (e.payload === "report_problem") help.reportProblem();
+    });
     return () => {
       un.then((f) => f());
+      unMenu.then((f) => f());
     };
   });
 
@@ -54,11 +63,6 @@
 
 <div class="shell">
   <nav class="side">
-    <div class="brand">
-      <span class="wordmark">iDeviceX</span>
-      {#if info}<span class="mono t-muted">{info.version === "0.0.0" ? "dev" : `v${info.version}`}</span>{/if}
-    </div>
-
     <div class="group-label">Devices</div>
     {#if deviceError}
       <p class="side-note">{deviceError}</p>
@@ -80,6 +84,12 @@
     <button class="row" class:active={view === "settings"} onclick={() => go("settings")}>
       <SettingsIcon size={16} strokeWidth={1.5} /><span class="row-label">Settings</span>
     </button>
+
+    <!-- Last in the tab order, shown first: the version must not take the first focus. -->
+    <div class="brand">
+      <span class="wordmark">iDeviceX</span>
+      {#if info}<VersionButton version={info.version} />{/if}
+    </div>
   </nav>
 
   <main class="content">
@@ -120,6 +130,7 @@
     gap: 2px;
   }
   .brand {
+    order: -1;
     display: flex;
     align-items: baseline;
     gap: 8px;

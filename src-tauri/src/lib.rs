@@ -1,6 +1,7 @@
 // iDeviceX app setup and the commands the UI calls.
 
 mod appdata;
+mod applog;
 mod apps;
 mod backup;
 mod backupdata;
@@ -11,6 +12,7 @@ mod heic;
 mod ops;
 mod secrets;
 mod tools;
+mod update;
 
 use appdata::Settings;
 use files::{Copy, UndoEntry};
@@ -19,7 +21,8 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -71,6 +74,8 @@ type R<T> = Result<T, String>;
 struct AppInfo {
     version: String,
     os: String,
+    os_version: String,
+    log_path: String,
     data_dir: String,
     data_error: Option<String>,
     settings_warning: Option<String>,
@@ -92,6 +97,8 @@ fn info(state: &AppState) -> AppInfo {
     AppInfo {
         version: VERSION.into(),
         os: std::env::consts::OS.into(),
+        os_version: applog::os_version(),
+        log_path: applog::path(&state.data).to_string_lossy().into(),
         data_dir: state.data.to_string_lossy().into(),
         data_error: state.data_error.clone(),
         settings_warning,
@@ -109,6 +116,11 @@ fn set_backup_folder(state: State<AppState>, folder: String) -> R<String> {
     next.remember(s.backup_root(&state.data));
     next.backup_folder = folder;
     appdata::save_settings(&state.data, &next)?;
+    log::info!(
+        "Backup folder: {} -> {}",
+        s.backup_root(&state.data).display(),
+        next.backup_root(&state.data).display()
+    );
     *s = next;
     Ok(s.backup_root(&state.data).to_string_lossy().into())
 }
@@ -1021,6 +1033,68 @@ async fn export_ioregistry(udid: String, path: String) -> R<()> {
     std::fs::write(&path, xml).map_err(|e| format!("Could not save the file: {e}"))
 }
 
+// ---------- Help: updates, logs, problems ----------
+
+/// Asks GitHub for the latest release. Only runs when the user selects the version number.
+#[tauri::command]
+async fn check_for_updates() -> R<update::UpdateInfo> {
+    let started = std::time::Instant::now();
+    let result = update::check(VERSION).await;
+    let took = started.elapsed().as_millis();
+    match &result {
+        Ok(i) => log::info!(target: "update", "Checked api.github.com in {took} ms: latest {}, {:?}", i.latest, i.case),
+        Err(e) => log::warn!(target: "update", "Update check failed after {took} ms: {e}"),
+    }
+    result
+}
+
+/// Opens a release page in the browser. Only GitHub pages of this project are opened.
+#[tauri::command]
+fn open_release_page(app: AppHandle, url: String) -> R<()> {
+    let url = if url.starts_with(&format!("https://github.com/{}/", update::REPOSITORY)) {
+        url
+    } else {
+        update::RELEASES_PAGE.to_string()
+    };
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Opens the bug form on GitHub with the version and OS filled in. Nothing is sent until the user submits it.
+#[tauri::command]
+fn report_problem(app: AppHandle) -> R<()> {
+    log::info!(target: "ui", "Report a Problem opened");
+    let url = update::report_url(VERSION, &applog::os_version());
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Shows the log file in the file manager. On failure the UI shows the path with Copy Path.
+#[tauri::command]
+fn view_logs(app: AppHandle, state: State<AppState>) -> R<()> {
+    log::logger().flush();
+    let path = applog::path(&state.data);
+    if !path.exists() {
+        return Err(format!("There is no log file at {}.", path.display()));
+    }
+    if cfg!(target_os = "linux") {
+        // Most Linux file managers can't select a file, so open its folder.
+        app.opener()
+            .open_path(state.data.to_string_lossy(), None::<&str>)
+            .map_err(|e| e.to_string())
+    } else {
+        app.opener().reveal_item_in_dir(&path).map_err(|e| e.to_string())
+    }
+}
+
+/// A line from the interface: unhandled errors, failed commands and what the user did.
+#[tauri::command]
+fn log_event(level: String, message: String) {
+    match level.as_str() {
+        "error" => log::error!(target: "ui", "{message}"),
+        "warning" => log::warn!(target: "ui", "{message}"),
+        _ => log::info!(target: "ui", "{message}"),
+    }
+}
+
 // ---------- Start-up ----------
 
 fn make_state() -> AppState {
@@ -1056,12 +1130,21 @@ pub fn self_test() -> bool {
         let _ = writeln!(out, "{line}");
     };
     let context = context();
-    {
-        let asset = "index.html";
+    // A debug build gets its pages from the dev server, so only built apps carry them.
+    // Release builds also carry the third-party licence notices, made by the release workflow.
+    let mut assets = if cfg!(debug_assertions) { vec![] } else { vec!["index.html"] };
+    if !cfg!(debug_assertions) && !VERSION.ends_with("-dev") {
+        assets.push("THIRD-PARTY-LICENSES.txt");
+    }
+    for asset in assets {
         if context.assets().get(&asset.into()).is_none() {
             say(format!("Missing bundled file: {asset}"));
             ok = false;
         }
+    }
+    if update::parse_version("v1.2.3") != Some((1, 2, 3)) {
+        say("Version parsing failed".into());
+        ok = false;
     }
     let tmp = std::env::temp_dir().join(format!("idevicex-self-test-{}", std::process::id()));
     if let Err(e) = appdata::check_writable(&tmp) {
@@ -1081,12 +1164,24 @@ pub fn self_test() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let started = std::time::Instant::now();
+    let state = make_state();
+    start_log(&state);
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(make_state())
-        .setup(|app| {
+        .manage(state)
+        .setup(move |app| {
             let state = app.state::<AppState>();
+            #[cfg(target_os = "macos")]
+            app.set_menu(mac_menu(app.handle())?)?;
+            app.on_menu_event(|app, event| {
+                let id = event.id().as_ref();
+                if ["settings", "view_logs", "report_problem"].contains(&id) {
+                    log::info!(target: "menu", "Menu: {id}");
+                    let _ = app.emit("menu", id);
+                }
+            });
             let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("iDeviceX")
                 .inner_size(1180.0, 760.0)
@@ -1095,12 +1190,21 @@ pub fn run() {
                 // Keep the web view's own files in the portable data folder.
                 builder = builder.data_directory(state.data.join("WebView"));
             }
-            builder.build()?;
+            let window = builder.build()?;
+            let screens = window.available_monitors().map(|m| m.len()).unwrap_or(0);
+            let scale = window.scale_factor().unwrap_or(1.0);
+            log::info!(target: "start", "Screens: {screens}, display scale {:.0}%", scale * 100.0);
             device::start_watcher(app.handle().clone());
+            log::info!(target: "start", "Window ready in {} ms", started.elapsed().as_millis());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
+            check_for_updates,
+            open_release_page,
+            report_problem,
+            view_logs,
+            log_event,
             set_backup_folder,
             device_backup_folder,
             set_device_backup_folder,
@@ -1155,13 +1259,84 @@ pub fn run() {
             backup_messages,
             backup_export_messages,
         ])
-        .run(context())
-        .expect("error while running iDeviceX");
+        .build(context())
+        .expect("error while starting iDeviceX")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                applog::end();
+            }
+        });
+}
+
+/// Writes the session header: version, build, system and every setting that isn't the default.
+fn start_log(state: &AppState) {
+    let mut header = vec![
+        format!(
+            "iDeviceX v{VERSION} ({} build, {})",
+            applog::build_kind(VERSION),
+            if cfg!(debug_assertions) { "run from source" } else { "built app" }
+        ),
+        format!("{}, {}", applog::os_version(), std::env::consts::ARCH),
+        format!(
+            "Tauri {}, web view {}",
+            tauri::VERSION,
+            tauri::webview_version().unwrap_or_else(|e| format!("unknown ({e})"))
+        ),
+        format!(
+            "Language: {}",
+            ["LC_ALL", "LANG"]
+                .iter()
+                .find_map(|v| std::env::var(v).ok().filter(|x| !x.is_empty()))
+                .unwrap_or_else(|| "not set (the interface logs its own)".into())
+        ),
+        format!("Data folder: {}", state.data.display()),
+    ];
+    {
+        let s = state.settings.lock().unwrap();
+        let d = Settings::default();
+        if s.backup_folder != d.backup_folder {
+            header.push(format!("Setting: backup folder = {}", s.backup_folder));
+        }
+        for (udid, folder) in &s.device_folders {
+            header.push(format!("Setting: backup folder for {udid} = {folder}"));
+        }
+        if !s.past_folders.is_empty() {
+            header.push(format!("Setting: {} earlier backup folders still listed", s.past_folders.len()));
+        }
+    }
+    applog::start(&state.data, header);
+    if let Some(e) = &state.data_error {
+        log::error!(target: "start", "{e}");
+    }
+    if let Some(w) = state.settings_warning.lock().unwrap().as_ref() {
+        log::warn!(target: "start", "{w}");
+    }
+}
+
+/// The macOS menu bar: the standard menus, plus Settings… (Cmd+,) and a Help menu with View Logs and Report a Problem…
+#[cfg(target_os = "macos")]
+fn mac_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{HELP_SUBMENU_ID, Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+    let menu = Menu::default(app)?;
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.first() {
+        app_menu.insert(&PredefinedMenuItem::separator(app)?, 1)?;
+        app_menu.insert(&MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?, 2)?;
+    }
+    if let Some(MenuItemKind::Submenu(help)) = menu.get(HELP_SUBMENU_ID) {
+        help.append(&MenuItem::with_id(app, "view_logs", "View Logs", true, None::<&str>)?)?;
+        help.append(&MenuItem::with_id(app, "report_problem", "Report a Problem…", true, None::<&str>)?)?;
+    }
+    Ok(menu)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_test_passes_from_source() {
+        assert!(self_test());
+    }
 
     #[test]
     fn app_info_does_not_lock_settings_twice() {

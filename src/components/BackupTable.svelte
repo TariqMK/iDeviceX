@@ -100,7 +100,7 @@
   }
 </script>
 
-<div class="card">
+<div class="card scroll">
   {#if !backups.length}
     <p class="empty">No backups yet.</p>
   {:else}
@@ -108,21 +108,20 @@
       <thead>
         <tr>
           {#if showDevice}<th>Device</th>{/if}
-          <th>Date</th><th>Type</th><th>iOS</th><th class="right">Size</th><th></th>
+          <th>Date</th><th class="right">Size</th><th></th>
         </tr>
       </thead>
       <tbody>
         {#each backups as b (b.path)}
           <tr>
             {#if showDevice}
-              <td>{b.device_name}<span class="t-muted">{b.model ? ` · ${b.model}` : ""}</span></td>
+              <td>{b.device_name}{#if b.model}<span class="model t-muted">{b.model}</span>{/if}</td>
             {/if}
             <td class="num">
               {when(b.date)}
               {#if b.encrypted}<span class="lock" title="Encrypted"><Lock size={14} strokeWidth={1.5} /></span>{/if}
+              <span class="sub t-muted">{kindLabel(b)}{b.ios_version ? ` · iOS ${b.ios_version}` : ""}</span>
             </td>
-            <td class="t-2">{kindLabel(b)}</td>
-            <td class="mono t-2">{b.ios_version}</td>
             <td class="right mono t-2">{b.path in sizes ? bytes(sizes[b.path]) : "…"}</td>
             <td class="right actions">
               <button class="btn quiet" title={`Show in ${fileManager}`} aria-label={`Show in ${fileManager}`} onclick={() => revealItemInDir(b.path)}>
@@ -154,6 +153,16 @@
   }
   .actions {
     width: 1%;
+  }
+  /* The model, the type and the iOS version sit on a second line so the buttons fit in a narrow window. */
+  .model,
+  .sub {
+    display: block;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .scroll {
+    overflow-x: auto;
   }
   .foot {
     font-size: 12px;

@@ -19,7 +19,15 @@ export type Op = {
 type Field = { key: string; label: string; type?: "text" | "password" | "checkbox"; value?: string };
 export type DialogSpec = {
   title: string;
+  /** A first line in the text colour, above the body. */
+  lead?: string;
   body?: string;
+  /** Long text in an expandable area, such as release notes. */
+  details?: { summary: string; text: string };
+  /** Text shown in a box with a Copy button, such as a file path. */
+  copy?: { label: string; text: string };
+  /** Long fixed-width text in a scroll box, such as licence notices. */
+  pre?: string;
   confirm?: string;
   cancel?: string | null;
   danger?: boolean;
