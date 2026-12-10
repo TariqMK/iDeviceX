@@ -76,8 +76,10 @@
   <div class="actions">
     <span class="t-muted small">Chats are saved as HTML and CSV, contacts as vCard and CSV, calendars as iCal and CSV.</span>
     <span class="spacer"></span>
-    <button class="btn quiet" onclick={onClose}>Cancel</button>
-    <button class="btn primary" disabled={!count || badRange} onclick={run}>Choose folder…</button>
+    <span class="buttons">
+      <button class="btn quiet" onclick={onClose}>Cancel</button>
+      <button class="btn primary" disabled={!count || badRange} onclick={run}>Choose folder…</button>
+    </span>
   </div>
 </div>
 
@@ -113,6 +115,11 @@
   }
   .lbl {
     width: 56px;
+  }
+  .buttons {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
   }
   .small {
     font-size: 12px;

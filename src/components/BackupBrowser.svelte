@@ -2,7 +2,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { ArrowLeft, Download, File, Folder, FolderDown, LoaderCircle, Lock } from "@lucide/svelte";
+  import { ArrowLeft, Download, File, Folder, FolderDown, LoaderCircle, Lock, RotateCcw } from "@lucide/svelte";
   import { api, bytes, errText, when, type BackupContents, type BackupEntry, type BEntry, type OpenedBackup } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
   import BackupMessages from "./BackupMessages.svelte";
@@ -13,6 +13,7 @@
   import BackupRecordings from "./BackupRecordings.svelte";
   import BackupSafari from "./BackupSafari.svelte";
   import ExportAllPanel from "./ExportAllPanel.svelte";
+  import RestoreSelectedPanel from "./RestoreSelectedPanel.svelte";
 
   let { backup }: { backup: BackupEntry } = $props();
 
@@ -31,6 +32,7 @@
   let tab = $state("Files");
   let contents = $state<BackupContents | null>(null);
   let exportAll = $state(false);
+  let restoreSome = $state(false);
 
   // Tab names, in order, for each kind of data a backup can hold.
   const TABS: [keyof BackupContents, string][] = [
@@ -154,8 +156,8 @@
 
 <div class="page">
   <button class="btn quiet back" onclick={back}><ArrowLeft size={16} strokeWidth={1.5} />Backups</button>
-  <header class="page-head">
-    <div>
+  <header class="page-head head-wrap">
+    <div class="title">
       <h1>{backup.device_name}</h1>
       <p class="t-2 meta">
         {when(backup.date)}
@@ -166,7 +168,10 @@
     </div>
     {#if session && contents && tabs.length > 1}
       <span class="spacer"></span>
-      <button class="btn" onclick={() => (exportAll = !exportAll)}><FolderDown size={16} strokeWidth={1.5} />Export everything…</button>
+      <div class="head-actions">
+        <button class="btn" onclick={() => ((restoreSome = !restoreSome), (exportAll = false))}><RotateCcw size={16} strokeWidth={1.5} />Restore selected data…</button>
+        <button class="btn" onclick={() => ((exportAll = !exportAll), (restoreSome = false))}><FolderDown size={16} strokeWidth={1.5} />Export everything…</button>
+      </div>
     {/if}
   </header>
 
@@ -175,6 +180,9 @@
   {:else if !session}
     <p class="t-2 status"><LoaderCircle size={16} strokeWidth={1.5} class="spin" />{status}</p>
   {:else}
+    {#if restoreSome}
+      <RestoreSelectedPanel id={session.id} deviceName={backup.device_name} date={backup.date} onClose={() => (restoreSome = false)} />
+    {/if}
     {#if exportAll && contents}
       <ExportAllPanel id={session.id} {contents} onClose={() => (exportAll = false)} />
     {/if}
@@ -264,6 +272,17 @@
   }
   .data-tabs :global(.tab) {
     white-space: nowrap;
+  }
+  /* Two action buttons: they move below the title on narrow windows rather than squeezing it. */
+  .head-wrap {
+    flex-wrap: wrap;
+  }
+  .title {
+    min-width: 280px;
+  }
+  .head-actions {
+    display: flex;
+    gap: 8px;
   }
   .lock {
     display: inline-flex;

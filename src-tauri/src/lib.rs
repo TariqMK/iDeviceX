@@ -12,6 +12,7 @@ mod files;
 mod heic;
 mod notes;
 mod ops;
+mod partial;
 mod pdf;
 mod records;
 mod secrets;
@@ -1069,6 +1070,37 @@ async fn backup_export_notes(
     .await
 }
 
+/// The kinds of data an open backup can put back on a device (partial restore).
+#[tauri::command]
+async fn backup_restorable(state: State<'_, AppState>, id: String) -> R<Vec<partial::Kind>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || Ok(partial::available(&s))).await
+}
+
+/// Puts chosen data from an open backup back on a device: backs the device up first, replaces
+/// that data in a working copy of the new backup, then restores the copy. `password` is the
+/// device's backup password, when its backups are encrypted.
+#[tauri::command]
+async fn restore_selected(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    udid: String,
+    kinds: Vec<partial::Kind>,
+    password: Option<String>,
+    op_id: String,
+) -> R<String> {
+    state.ready()?;
+    let s = open_backup(&state, &id)?;
+    let password = password.filter(|p| !p.is_empty()).or_else(|| secrets::get(&udid));
+    let token = state.ops.start(&op_id);
+    let rep = Reporter::new(&app, &op_id);
+    let work = state.data.join("RestoreTemp");
+    let r = partial::restore_selected(&udid, s, kinds, &state.root_for(&udid), &work, password, &rep, &token).await;
+    state.ops.finish(&op_id);
+    r
+}
+
 /// Exports every chosen kind of data into one new folder.
 #[tauri::command]
 async fn backup_export_all(
@@ -1507,6 +1539,8 @@ pub fn run() {
             backup_notes,
             backup_export_notes,
             backup_export_all,
+            backup_restorable,
+            restore_selected,
         ])
         .build(context())
         .expect("error while starting iDeviceX")

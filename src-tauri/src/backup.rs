@@ -472,25 +472,37 @@ pub async fn restore(
         .map_err(|e| e.to_string())?;
     let result = async {
         copied?;
-        let p = provider(udid).await?;
-        rep.force(0, 1000, false, "Restoring. Keep the device connected. It restarts when the restore ends.");
-        let delegate = SafeDelegate { rep };
-        let mut mb = MobileBackup2Client::connect(&p).await.map_err(friendly)?;
-        let mut opts = RestoreOptions::new().with_copy(false).with_reboot(true);
-        if let Some(pw) = password.filter(|p| !p.is_empty()) {
-            opts = opts.with_password(pw);
-        }
-        let res = tokio::select! {
-            r = mb.restore_from_path(&tmp, Some(&source_id), Some(opts), &delegate) => r.map_err(friendly)?,
-            _ = cancel.cancelled() => return Err(format!("{CANCELLED} The device may need to be restored again.")),
-        };
-        check_result(res)?;
-        Ok("Restore complete. The device restarts now.".to_string())
+        restore_folder(udid, &tmp, &source_id, password, rep, cancel).await
     }
     .await;
     // The working copy holds only links and copies made for this restore.
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+/// Sends the backup in `parent/<source_id>` to the device. The device restarts when it ends.
+pub async fn restore_folder(
+    udid: &str,
+    parent: &Path,
+    source_id: &str,
+    password: Option<String>,
+    rep: &Reporter,
+    cancel: &CancellationToken,
+) -> Result<String, String> {
+    let p = provider(udid).await?;
+    rep.force(0, 1000, false, "Restoring. Keep the device connected. It restarts when the restore ends.");
+    let delegate = SafeDelegate { rep };
+    let mut mb = MobileBackup2Client::connect(&p).await.map_err(friendly)?;
+    let mut opts = RestoreOptions::new().with_copy(false).with_reboot(true);
+    if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        opts = opts.with_password(pw);
+    }
+    let res = tokio::select! {
+        r = mb.restore_from_path(parent, Some(source_id), Some(opts), &delegate) => r.map_err(friendly)?,
+        _ = cancel.cancelled() => return Err(format!("{CANCELLED} The device may need to be restored again.")),
+    };
+    check_result(res)?;
+    Ok("Restore complete. The device restarts now.".to_string())
 }
 
 // ---------- Export ----------

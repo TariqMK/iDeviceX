@@ -50,6 +50,13 @@ pub struct Reporter {
     last: Mutex<Option<Instant>>,
 }
 
+impl Clone for Reporter {
+    /// A reporter for the same operation, for use on another thread.
+    fn clone(&self) -> Self {
+        Self::new(&self.app, &self.op_id)
+    }
+}
+
 impl Reporter {
     pub fn new(app: &AppHandle, op_id: &str) -> Self {
         Self {

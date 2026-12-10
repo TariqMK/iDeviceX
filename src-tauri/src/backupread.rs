@@ -131,6 +131,30 @@ fn unlock(kb: &Keybag, password: &str) -> Result<HashMap<u32, Vec<u8>>, String> 
     Ok(keys)
 }
 
+/// Wraps a key with a class key (AES key wrap, RFC 3394).
+pub(crate) fn wrap_key(kek: &[u8], key: &[u8]) -> Option<Vec<u8>> {
+    let kek: [u8; 32] = kek.try_into().ok()?;
+    KekAes256::from(kek).wrap_vec(key).ok()
+}
+
+pub(crate) fn unwrap_file_key(kek: &[u8], wrapped: &[u8]) -> Option<Vec<u8>> {
+    unwrap_key(kek, wrapped)
+}
+
+/// Encrypts with AES-256-CBC, a zero IV and PKCS#7 padding, as iOS encrypts backup files.
+pub(crate) fn encrypt_padded(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    use aes::cipher::{BlockEncryptMut, block_padding::Pkcs7};
+    let mut buf = data.to_vec();
+    buf.resize(data.len() + 16, 0);
+    let n = cbc::Encryptor::<aes::Aes256>::new_from_slices(key, &[0u8; 16])
+        .map_err(|_| "A file key is damaged.".to_string())?
+        .encrypt_padded_mut::<Pkcs7>(&mut buf, data.len())
+        .map_err(|_| "Could not encrypt a file.".to_string())?
+        .len();
+    buf.truncate(n);
+    Ok(buf)
+}
+
 /// Decrypts AES-256-CBC with a zero IV, in place. The length must be a multiple of 16.
 fn cbc_decrypt(dec: &mut Aes256CbcDec, buf: &mut [u8]) {
     for block in buf.as_chunks_mut::<16>().0 {
@@ -149,14 +173,14 @@ fn new_dec(key: &[u8]) -> Result<Aes256CbcDec, String> {
 type Job = (String, String, PathBuf, Meta);
 
 #[derive(Default, Clone)]
-struct Meta {
-    size: u64,
+pub(crate) struct Meta {
+    pub(crate) size: u64,
     modified_ms: i64,
-    key: Option<Vec<u8>>,
+    pub(crate) key: Option<Vec<u8>>,
 }
 
 /// Reads the NSKeyedArchiver record stored for each file in Manifest.db.
-fn parse_meta(blob: &[u8]) -> Meta {
+pub(crate) fn parse_meta(blob: &[u8]) -> Meta {
     let Ok(v) = Value::from_reader(std::io::Cursor::new(blob)) else {
         return Meta::default();
     };
@@ -309,6 +333,8 @@ pub struct Session {
     /// Databases from inside the backup (sms.db and others), decrypted in memory, by domain and path.
     dbs: Mutex<HashMap<(String, String), SharedDb>>,
     keys: Option<HashMap<u32, Vec<u8>>>,
+    /// The key of Manifest.db, kept only for sessions opened to edit a working copy.
+    manifest_key: Option<Vec<u8>>,
     pub device_name: String,
     pub encrypted: bool,
 }
@@ -319,6 +345,16 @@ fn read_plist(path: &Path) -> Option<plist::Dictionary> {
 
 impl Session {
     pub fn open(root: &Path, password: Option<&str>) -> Result<Session, String> {
+        Self::open_with(root, password, false)
+    }
+
+    /// Opens a working copy of a backup whose file list will be changed and saved back
+    /// (partial restore). Never use this on a backup the user keeps.
+    pub(crate) fn open_for_edit(root: &Path, password: Option<&str>) -> Result<Session, String> {
+        Self::open_with(root, password, true)
+    }
+
+    fn open_with(root: &Path, password: Option<&str>, edit: bool) -> Result<Session, String> {
         let old = !root.join("Manifest.db").exists() && root.join("Manifest.mbdb").exists();
         let Some(manifest) = read_plist(&root.join("Manifest.plist")) else {
             return Err("This backup has no readable Manifest.plist. It may be incomplete.".into());
@@ -348,17 +384,22 @@ impl Session {
             } else {
                 None
             };
+            if edit {
+                return Err("Backups from iOS 10.1 and earlier cannot be changed.".into());
+            }
             return Ok(Session {
                 root: root.to_path_buf(),
                 db: Mutex::new(mbdb_files(&data)?),
                 dbs: Mutex::new(HashMap::new()),
                 keys,
+                manifest_key: None,
                 device_name,
                 encrypted,
             });
         }
         let mut data = std::fs::read(root.join("Manifest.db"))
             .map_err(|e| format!("Could not read the backup's file list (Manifest.db): {e}"))?;
+        let mut manifest_key = None;
         let keys = if encrypted {
             let password = password.filter(|p| !p.is_empty()).ok_or(PASSWORD_NEEDED)?;
             let bag = manifest
@@ -373,6 +414,9 @@ impl Session {
             let class = le_u32(mk).ok_or("The file list key is damaged.")?;
             let class_key = keys.get(&class).ok_or("The file list key is damaged.")?;
             let key = unwrap_key(class_key, &mk[4..]).ok_or("The file list key is damaged.")?;
+            if edit {
+                manifest_key = Some(key.clone());
+            }
             if data.len() % 16 != 0 {
                 return Err("The backup's file list is damaged.".into());
             }
@@ -390,16 +434,59 @@ impl Session {
         }
         let mut db = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let len = data.len();
-        db.deserialize_read_exact(MAIN_DB, &data[..], len, true)
+        db.deserialize_read_exact(MAIN_DB, &data[..], len, !edit)
             .map_err(|e| format!("Could not open the backup's file list: {e}"))?;
         Ok(Session {
             root: root.to_path_buf(),
             db: Mutex::new(db),
             dbs: Mutex::new(HashMap::new()),
             keys,
+            manifest_key,
             device_name,
             encrypted,
         })
+    }
+
+    // ---------- For partial restore (partial.rs) ----------
+
+    /// The unlocked key of a protection class, in an encrypted backup.
+    pub(crate) fn class_key(&self, class: u32) -> Option<&[u8]> {
+        self.keys.as_ref()?.get(&class).map(|k| k.as_slice())
+    }
+
+    /// The file list, to change in a session opened with `open_for_edit`.
+    pub(crate) fn files_db(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap()
+    }
+
+    /// Rows in a domain at `prefix` or below it (all the domain when empty): (path, flags, record).
+    pub(crate) fn rows(&self, domain: &str, prefix: &str) -> Result<Vec<(String, i64, Vec<u8>)>, String> {
+        self.rows_under(domain, prefix)
+    }
+
+    /// Where a file's data is stored in this backup's folder.
+    pub(crate) fn blob_of(&self, domain: &str, path: &str) -> PathBuf {
+        self.blob(&file_id(domain, path))
+    }
+
+    /// Writes the changed file list back to Manifest.db, encrypted again when the backup is.
+    /// It goes through a new file and a rename, so a hard-linked original is never changed.
+    pub(crate) fn save_manifest(&self) -> Result<(), String> {
+        let bytes = {
+            let db = self.db.lock().unwrap();
+            db.serialize(MAIN_DB)
+                .map_err(|e| format!("Could not save the file list: {e}"))?
+                .to_vec()
+        };
+        let out = match (&self.manifest_key, self.encrypted) {
+            (Some(k), true) => encrypt_padded(k, &bytes)?,
+            (None, true) => return Err("The file list key is not available.".into()),
+            _ => bytes,
+        };
+        let dest = self.root.join("Manifest.db");
+        let tmp = self.root.join("Manifest.db.idevicex-part");
+        std::fs::write(&tmp, out).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &dest).map_err(|e| format!("Could not save {}: {e}", dest.display()))
     }
 
     pub fn file_count(&self) -> u64 {
@@ -530,7 +617,7 @@ impl Session {
 
     /// Where a file's data is: in a folder named by the first two characters of its ID, or,
     /// in backups from iOS 9 and earlier, directly in the backup folder.
-    fn blob(&self, id: &str) -> PathBuf {
+    pub(crate) fn blob(&self, id: &str) -> PathBuf {
         let nested = self.root.join(&id[..2]).join(id);
         let flat = self.root.join(id);
         if !nested.exists() && flat.exists() { flat } else { nested }
@@ -1044,9 +1131,23 @@ pub(crate) mod tests {
         out.extend_from_slice(val);
     }
 
+    thread_local! {
+        static SEED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Runs `f` with fixtures whose class keys differ from the default ones, as two real
+    /// backups' keys do.
+    pub(crate) fn with_seed<T>(seed: u8, f: impl FnOnce() -> T) -> T {
+        SEED.with(|s| s.set(seed));
+        let r = f();
+        SEED.with(|s| s.set(0));
+        r
+    }
+
     fn class_key(c: u32) -> Vec<u8> {
+        let seed = SEED.with(|s| s.get());
         (0..32)
-            .map(|i| (i as u8).wrapping_mul(7).wrapping_add(c as u8))
+            .map(|i| (i as u8).wrapping_mul(7).wrapping_add(c as u8) ^ seed.wrapping_mul(29))
             .collect()
     }
 

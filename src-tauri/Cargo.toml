@@ -60,6 +60,8 @@ krilla = "0.8.2"
 rustybuzz = "0.20.1"
 unicode-bidi = "0.3"
 fontdb = "0.23"
+# Random file keys when partial restore encrypts a file for the device's backup.
+getrandom = "0.3"
 # The update check: one HTTPS request, with certificates checked by the operating system
 # (rustls-platform-verifier) and ring for crypto, which idevice already uses.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
@@ -84,3 +86,9 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.aes]
 opt-level = 3
+
+# A copy of idevice 0.1.68 with one change: a backup passes on the device's error
+# message for each file it could not send (BackupDelegate::on_file_error).
+# Remove this once a release of idevice reports those errors itself.
+[patch.crates-io]
+idevice = { path = "vendor/idevice" }

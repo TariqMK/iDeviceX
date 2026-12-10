@@ -151,6 +151,7 @@
         { id: 5, calendar_id: 2, calendar: "Work", title: "Dentist check-up", location: "Northside Dental", notes: "", url: "", start: T0 - 9 * DAY, end: T0 - 9 * DAY + 30 * MIN, all_day: false, repeats: "" },
       ],
     }),
+    backup_restorable: () => ["contacts", "calendars", "notes", "messages", "calls", "safari", "memos", "voicemail"],
     backup_calls: () => [
       { id: 1, date: T0 - 50 * MIN, duration: 0, number: "+447700900123", name: "Priya Shah", direction: "Missed", kind: "Phone" },
       { id: 2, date: T0 - 3 * 60 * MIN, duration: 754, number: "+447700900777", name: "Mum", direction: "Outgoing", kind: "FaceTime Video" },

@@ -193,6 +193,8 @@ export type ExportAllOptions = {
   pdf: boolean;
   range: DateRange;
 };
+/** Kinds of data a partial restore can put back. */
+export type RestoreKind = "contacts" | "calendars" | "notes" | "messages" | "calls" | "safari" | "memos" | "voicemail";
 export type AppInfo = {
   version: string;
   os: string;
@@ -309,6 +311,9 @@ export const api = {
   backupNotes: (id: string) => invoke<Note[]>("backup_notes", { id }),
   backupExportNotes: (id: string, ids: number[], dest: string, f: { txt: boolean; html: boolean; pdf: boolean }, opId: string) =>
     invoke<string>("backup_export_notes", { id, ids, dest, ...f, opId }),
+  backupRestorable: (id: string) => invoke<RestoreKind[]>("backup_restorable", { id }),
+  restoreSelected: (id: string, udid: string, kinds: RestoreKind[], password: string | null, opId: string) =>
+    invoke<string>("restore_selected", { id, udid, kinds, password, opId }),
   backupExportAll: (id: string, options: ExportAllOptions, dest: string, opId: string) =>
     invoke<string>("backup_export_all", { id, options, dest, opId }),
 

@@ -20,7 +20,7 @@ iDeviceX is a free, open-source device manager. Connect your iPhone or iPad with
   <img src="assets/screenshots/backups-light.png" alt="The Backups page listing the latest backup and two earlier versions of an iPhone, and a backup of an iPad, with their dates and sizes" width="840">
 </picture>
 
-Each backup is kept as its own version, so you can go back to last week's copy as well as today's. Unchanged files are shared between versions, so extra versions take little space. Restore and delete never change any other version. Keep each device's backups in its own folder, such as an external drive, and export a copy of any backup as a folder or a single .zip file.
+Each backup is kept as its own version, so you can go back to last week's copy as well as today's. Unchanged files are shared between versions, so extra versions take little space. Restore and delete never change any other version. Restore a whole backup, or put back only some data, such as contacts or notes, and keep everything else on the device as it is. Keep each device's backups in its own folder, such as an external drive, and export a copy of any backup as a folder or a single .zip file.
 
 ### Look inside any backup
 
@@ -144,6 +144,29 @@ To change the password, select **Change password**. Backups already made keep th
 
 > [!IMPORTANT]
 > Turn off **Find My** on the device before you restore. The device refuses the restore while it is on.
+
+### Restore only some data
+
+Put back only Contacts, Calendars, Notes, Messages, Call history, Safari, Voice Memos or Voicemail from a backup. Everything else on the device stays as it is now.
+
+> [!WARNING]
+> The chosen data on the device is replaced, not merged. For example, contacts added since the backup was made are lost from the device.
+
+> [!NOTE]
+> If the chosen data syncs with iCloud on the device (for example iCloud Contacts or Messages in iCloud), iCloud may replace the restored data with its own copy. Turn that sync off in the device's Settings before you restore.
+
+1. Turn off **Find My** on the device.
+2. Open the backup that holds the data you want back. See [Open a backup](#open-a-backup).
+3. Select **Restore selected data…**.
+4. Tick the kinds of data to put back. Only the kinds that this backup holds are listed.
+5. Choose the device. If its backups are encrypted and the password is not saved, enter its backup password.
+6. Select **Restore to device…**, read the message, then select **Back up and restore**.
+
+iDeviceX then does three steps:
+
+1. It backs up the device. This backup is kept as a normal version, so you can go back to it.
+2. In a working copy of that backup, it replaces the chosen data with the copy from the old backup.
+3. It restores the working copy to the device. The device restarts at the end.
 
 ### Open a backup
 
@@ -370,6 +393,7 @@ flowchart LR
 - `heic.rs`: HEIC to JPEG or PNG with the system's own converter.
 - `secrets.rs`: saved backup passwords in the system's password store.
 - `backup.rs`: backups, versions, restore and export.
+- `partial.rs`: restoring only some data: a fresh backup, a working copy with the chosen data replaced, then a restore.
 - `backupread.rs`: opening and unlocking backups, and copying files out of them.
 - `backupdata.rs`: messages and contacts from backups, and their exports.
 - `whatsapp.rs`: WhatsApp and WhatsApp Business chats from backups, shown and exported like messages.
@@ -387,6 +411,7 @@ Safety rules in the code:
 
 - Each backup version is a set of hard links. Before a file is written, its link is removed, so other versions never change.
 - Restore works on a linked copy of the backup, never on the original.
+- Partial restore changes only its working copy. Every changed file, the file list included, is written as a new file and renamed into place, so linked versions never change.
 - An encrypted backup is decrypted in memory only. Nothing decrypted is written to disk except files you copy out.
 - Before a file on the device is deleted, a copy is saved so **Undo** can put it back.
 - Files deleted on the computer go to the Trash or Recycle Bin.
