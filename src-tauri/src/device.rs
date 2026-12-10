@@ -3,6 +3,7 @@
 use futures::StreamExt;
 use idevice::{
     IdeviceError, IdeviceService,
+    afc::AfcClient,
     diagnostics_relay::DiagnosticsRelayClient,
     lockdown::LockdownClient,
     provider::{IdeviceProvider, UsbmuxdProvider},
@@ -77,6 +78,30 @@ pub async fn session(p: &UsbmuxdProvider) -> Result<LockdownClient, String> {
 pub fn s(d: &plist::Dictionary, k: &str) -> Option<String> {
     d.get(k).and_then(|v| v.as_string()).map(str::to_string)
 }
+
+/// Every number in a dictionary as "Key=value" pairs, sorted by key. Used to log
+/// the device's raw storage figures, which hold sizes only, no personal data.
+pub fn disk_numbers(d: &plist::Dictionary) -> String {
+    let mut pairs: Vec<String> = d
+        .keys()
+        .filter_map(|k| n(d, k).map(|v| format!("{k}={v}")))
+        .collect();
+    pairs.sort();
+    if pairs.is_empty() {
+        "none".into()
+    } else {
+        pairs.join(", ")
+    }
+}
+
+/// Free space to show: the file system figure when there is one, otherwise the
+/// lockdown figures (which include purgeable space, so they read high).
+pub fn free_space(fs_free: Option<u64>, disk: &plist::Dictionary) -> Option<u64> {
+    fs_free
+        .or_else(|| n(disk, "AmountDataAvailable"))
+        .or_else(|| n(disk, "TotalDataAvailable"))
+}
+
 pub fn n(d: &plist::Dictionary, k: &str) -> Option<u64> {
     match d.get(k)? {
         Value::Integer(i) => i
@@ -295,6 +320,7 @@ pub async fn overview(udid: &str) -> Result<Overview, String> {
         _ => plist::Dictionary::new(),
     };
     let disk = dict(ld.get_value(None, Some("com.apple.disk_usage")).await);
+    log::info!("Disk usage from device: {}", disk_numbers(&disk));
     let batt = dict(ld.get_value(None, Some("com.apple.mobile.battery")).await);
     let backup = dict(ld.get_value(None, Some("com.apple.mobile.backup")).await);
 
@@ -317,7 +343,7 @@ pub async fn overview(udid: &str) -> Result<Overview, String> {
         wifi_address: s(&all, "WiFiAddress").unwrap_or_default(),
         bluetooth_address: s(&all, "BluetoothAddress").unwrap_or_default(),
         storage_total: n(&disk, "TotalDiskCapacity"),
-        storage_free: n(&disk, "TotalDataAvailable").or_else(|| n(&disk, "AmountDataAvailable")),
+        storage_free: None,
         battery: Battery {
             level: n(&batt, "BatteryCurrentCapacity"),
             charging: b(&batt, "BatteryIsCharging"),
@@ -325,6 +351,20 @@ pub async fn overview(udid: &str) -> Result<Overview, String> {
         },
         backup_encrypted: b(&backup, "WillEncrypt"),
     };
+
+    // Free space comes from the file system (AFC). The lockdown figures count
+    // purgeable space (iCloud-optimised photos, caches) as free, so they can be
+    // tens of GB higher than the free space shown on the device.
+    let fs_free = match AfcClient::connect(&p).await {
+        Ok(mut afc) => afc
+            .get_device_info()
+            .await
+            .ok()
+            .map(|i| i.free_bytes as u64),
+        Err(_) => None,
+    };
+    log::info!("Free space from the file system: {fs_free:?}");
+    o.storage_free = free_space(fs_free, &disk);
 
     // Battery health comes from the power source in the I/O Registry.
     if let Ok(mut diag) = DiagnosticsRelayClient::connect(&p).await
@@ -436,6 +476,35 @@ pub fn model_name(product: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_numbers_lists_only_numbers_sorted() {
+        let mut d = plist::Dictionary::new();
+        d.insert("TotalDataAvailable".into(), Value::Integer(500.into()));
+        d.insert("AmountDataAvailable".into(), Value::Integer(300.into()));
+        d.insert("Note".into(), Value::String("ignored".into()));
+        assert_eq!(
+            disk_numbers(&d),
+            "AmountDataAvailable=300, TotalDataAvailable=500"
+        );
+        assert_eq!(disk_numbers(&plist::Dictionary::new()), "none");
+    }
+
+    #[test]
+    fn free_space_prefers_the_file_system() {
+        let mut d = plist::Dictionary::new();
+        d.insert(
+            "TotalDataAvailable".into(),
+            Value::Integer(71_000_000_000u64.into()),
+        );
+        d.insert(
+            "AmountDataAvailable".into(),
+            Value::Integer(70_000_000_000u64.into()),
+        );
+        assert_eq!(free_space(Some(9_000_000_000), &d), Some(9_000_000_000));
+        assert_eq!(free_space(None, &d), Some(70_000_000_000));
+        assert_eq!(free_space(None, &plist::Dictionary::new()), None);
+    }
 
     #[test]
     fn model_names() {
