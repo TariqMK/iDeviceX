@@ -364,4 +364,4 @@ Safety rules in the code:
 
 iDeviceX is free software under the [GNU General Public License v3.0 or later](LICENSE).
 
-iDeviceX is not affiliated with or endorsed by Apple Inc. or DigiDNA. iPhone and iPad are trademarks of Apple Inc.
+iDeviceX is not affiliated with or endorsed by Apple Inc. iPhone and iPad are trademarks of Apple Inc.

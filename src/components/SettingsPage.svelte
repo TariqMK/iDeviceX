@@ -62,7 +62,7 @@
       <h2 class="section-title">About</h2>
       <p class="t-2">
         iDeviceX v{info.version}{info.version.includes("-") ? (info.version.endsWith("-dev") ? " (development build)" : " (test build)") : ""}. Free software under the GNU General Public License v3 or later.
-        iDeviceX is not affiliated with or endorsed by Apple Inc. or DigiDNA. iPhone and iPad are trademarks of Apple Inc.
+        iDeviceX is not affiliated with or endorsed by Apple Inc. iPhone and iPad are trademarks of Apple Inc.
       </p>
       <div class="row gap">
         <button class="btn" title={`Show the log file in ${fileManager === "file manager" ? "the file manager" : fileManager}`} onclick={() => help.viewLogs(info)}>
