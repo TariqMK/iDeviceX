@@ -64,6 +64,43 @@ export type BackupList = { backups: BackupEntry[]; notes: string[] };
 /** An item inside a backup. domain "@apps" and similar are groups of app folders. */
 export type BEntry = { name: string; domain: string; path: string; is_dir: boolean; size: number; modified: number };
 export type OpenedBackup = { id: string; device_name: string; encrypted: boolean; files: number };
+export type Labeled = { label: string; value: string };
+export type Address = { label: string; street: string; city: string; region: string; postcode: string; country: string };
+export type Contact = {
+  id: number;
+  name: string;
+  first: string;
+  middle: string;
+  last: string;
+  nickname: string;
+  organization: string;
+  job_title: string;
+  note: string;
+  birthday: string;
+  phones: Labeled[];
+  emails: Labeled[];
+  addresses: Address[];
+  urls: Labeled[];
+};
+export type Conversation = {
+  id: number;
+  title: string;
+  handles: string[];
+  service: string;
+  count: number;
+  last_date: number;
+  last_text: string;
+};
+export type MessageAttachment = { name: string; mime: string; size: number; path: string };
+export type Message = {
+  id: number;
+  date: number;
+  from_me: boolean;
+  sender: string;
+  text: string;
+  service: string;
+  attachments: MessageAttachment[];
+};
 export type AppInfo = {
   version: string;
   os: string;
@@ -122,6 +159,14 @@ export const api = {
   backupList: (id: string, domain: string, dir: string) => invoke<BEntry[]>("backup_list", { id, domain, dir }),
   backupExport: (id: string, items: [string, string][], dest: string, opId: string) =>
     invoke<string>("backup_export", { id, items, dest, opId }),
+  backupContents: (id: string) => invoke<{ messages: boolean; contacts: boolean }>("backup_contents", { id }),
+  backupContacts: (id: string) => invoke<Contact[]>("backup_contacts", { id }),
+  backupSaveContacts: (id: string, path: string, format: "vcf" | "csv") =>
+    invoke<string>("backup_save_contacts", { id, path, format }),
+  backupConversations: (id: string) => invoke<Conversation[]>("backup_conversations", { id }),
+  backupMessages: (id: string, chat: number) => invoke<Message[]>("backup_messages", { id, chat }),
+  backupExportMessages: (id: string, chats: number[], dest: string, html: boolean, csv: boolean, attachments: boolean, opId: string) =>
+    invoke<string>("backup_export_messages", { id, chats, dest, html, csv, attachments, opId }),
 
   startSyslog: (udid: string) => invoke<void>("start_syslog", { udid }),
   stopSyslog: (udid: string) => invoke<void>("stop_syslog", { udid }),

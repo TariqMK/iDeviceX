@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 use crate::files::unique_local;
@@ -300,9 +300,14 @@ pub struct OpenInfo {
 }
 
 /// An open backup: its file list in memory and, for encrypted backups, the unlocked class keys.
+/// A database opened from inside the backup, shared between commands.
+pub type SharedDb = Arc<Mutex<Connection>>;
+
 pub struct Session {
     root: PathBuf,
     db: Mutex<Connection>,
+    /// Databases from inside the backup (sms.db and others), decrypted in memory, by domain and path.
+    dbs: Mutex<HashMap<(String, String), SharedDb>>,
     keys: Option<HashMap<u32, Vec<u8>>>,
     pub device_name: String,
     pub encrypted: bool,
@@ -370,6 +375,7 @@ impl Session {
         Ok(Session {
             root: root.to_path_buf(),
             db: Mutex::new(db),
+            dbs: Mutex::new(HashMap::new()),
             keys,
             device_name,
             encrypted,
@@ -502,6 +508,102 @@ impl Session {
         Ok(out)
     }
 
+    /// The record of one file, if the backup lists it.
+    fn record(&self, domain: &str, path: &str) -> Option<Meta> {
+        let db = self.db.lock().unwrap();
+        db.query_row(
+            "SELECT file FROM Files WHERE domain = ?1 AND relativePath = ?2 AND flags = 1",
+            params![domain, path],
+            |r| r.get::<_, Option<Vec<u8>>>(0),
+        )
+        .ok()
+        .map(|b| parse_meta(&b.unwrap_or_default()))
+    }
+
+    /// Whether the backup holds this file.
+    pub fn has_file(&self, domain: &str, path: &str) -> bool {
+        self.record(domain, path).is_some()
+    }
+
+    /// Reads one file from the backup into memory, decrypted.
+    pub fn read_file(&self, domain: &str, path: &str) -> Result<Vec<u8>, String> {
+        let meta = self
+            .record(domain, path)
+            .ok_or_else(|| format!("The backup does not contain {path}."))?;
+        let id = file_id(domain, path);
+        let src = self.root.join(&id[..2]).join(&id);
+        if !src.exists() {
+            return Err(format!(
+                "{path} is listed in the backup but missing from its folder."
+            ));
+        }
+        let mut out = Vec::with_capacity(meta.size as usize);
+        self.copy_into(
+            &src,
+            &mut out,
+            &meta,
+            &CancellationToken::new(),
+            &mut |_| {},
+        )
+        .map_err(|e| e.replace("{out}", "memory"))?;
+        Ok(out)
+    }
+
+    /// Copies one file from the backup to `target` (through a temporary file), decrypting as needed.
+    pub fn copy_file(
+        &self,
+        domain: &str,
+        path: &str,
+        target: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        let meta = self
+            .record(domain, path)
+            .ok_or_else(|| format!("The backup does not contain {path}."))?;
+        let id = file_id(domain, path);
+        let src = self.root.join(&id[..2]).join(&id);
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let part = target.with_file_name(format!("{name}.idevicex-part"));
+        if let Err(e) = self.copy_one(&src, &part, &meta, cancel, &mut |_| {}) {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+        std::fs::rename(&part, target)
+            .map_err(|e| format!("Could not save {}: {e}", target.display()))
+    }
+
+    /// Opens an SQLite database from inside the backup, read-only and in memory. Opened once per session.
+    pub fn open_db(&self, domain: &str, path: &str) -> Result<SharedDb, String> {
+        let key = (domain.to_string(), path.to_string());
+        if let Some(c) = self.dbs.lock().unwrap().get(&key) {
+            return Ok(c.clone());
+        }
+        let mut data = self.read_file(domain, path)?;
+        if !data.starts_with(b"SQLite format 3\0") {
+            return Err(format!("{path} in the backup is not a readable database."));
+        }
+        // Recent changes may still be in the write-ahead log beside the database.
+        let wal = format!("{path}-wal");
+        if self.has_file(domain, &wal)
+            && let Ok(w) = self.read_file(domain, &wal)
+        {
+            apply_wal(&mut data, &w);
+        }
+        // Mark it as a plain (rollback journal) database so SQLite reads it from memory as is.
+        data[18] = 1;
+        data[19] = 1;
+        let mut c = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        let len = data.len();
+        c.deserialize_read_exact(MAIN_DB, &data[..], len, true)
+            .map_err(|e| format!("Could not open {path}: {e}"))?;
+        let c = Arc::new(Mutex::new(c));
+        self.dbs.lock().unwrap().insert(key, c.clone());
+        Ok(c)
+    }
+
     /// Every file to copy for one selected item: (domain, relativePath, path on the computer below
     /// the item's folder, record).
     fn plan(&self, domain: &str, path: &str) -> Result<(String, Vec<Job>), String> {
@@ -614,10 +716,24 @@ impl Session {
         cancel: &CancellationToken,
         step: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
+        let mut out = std::fs::File::create(out_path)
+            .map_err(|e| format!("Could not write {}: {e}", out_path.display()))?;
+        self.copy_into(src, &mut out, meta, cancel, step)
+            .map_err(|e| e.replace("{out}", &out_path.display().to_string()))
+    }
+
+    /// Copies one backup file into `out`, decrypting it when the backup is encrypted.
+    fn copy_into(
+        &self,
+        src: &Path,
+        out: &mut dyn Write,
+        meta: &Meta,
+        cancel: &CancellationToken,
+        step: &mut dyn FnMut(u64),
+    ) -> Result<(), String> {
         let read_err = |e: std::io::Error| format!("Could not read {}: {e}", src.display());
-        let write_err = |e: std::io::Error| format!("Could not write {}: {e}", out_path.display());
+        let write_err = |e: std::io::Error| format!("Could not write {{out}}: {e}");
         let mut input = std::fs::File::open(src).map_err(read_err)?;
-        let mut out = std::fs::File::create(out_path).map_err(write_err)?;
         let mut dec = match &self.keys {
             None => None,
             Some(keys) => {
@@ -664,6 +780,51 @@ impl Session {
     }
 }
 
+/// Applies the committed frames of an SQLite write-ahead log to a database image, in memory.
+/// Frames from an older log (different salt) and frames after the last commit are ignored.
+pub fn apply_wal(db: &mut Vec<u8>, wal: &[u8]) {
+    let be = |b: &[u8], i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap());
+    if wal.len() < 32 || db.len() < 100 || !matches!(be(wal, 0), 0x377f0682 | 0x377f0683) {
+        return;
+    }
+    let page = be(wal, 8) as usize;
+    let db_page = match u16::from_be_bytes([db[16], db[17]]) {
+        1 => 65536,
+        n => n as usize,
+    };
+    if page == 0 || page != db_page {
+        return;
+    }
+    let (salt1, salt2) = (be(wal, 16), be(wal, 20));
+    let mut pending: Vec<(usize, &[u8])> = Vec::new();
+    let mut at = 32;
+    while at + 24 + page <= wal.len() {
+        let f = &wal[at..at + 24];
+        if be(f, 8) != salt1 || be(f, 12) != salt2 {
+            break;
+        }
+        let pgno = be(f, 0) as usize;
+        pending.push((pgno, &wal[at + 24..at + 24 + page]));
+        let commit = be(f, 4) as usize;
+        if commit > 0 {
+            if db.len() < commit * page {
+                db.resize(commit * page, 0);
+            }
+            for (n, bytes) in pending.drain(..) {
+                if n >= 1 {
+                    let start = (n - 1) * page;
+                    if db.len() < start + page {
+                        db.resize(start + page, 0);
+                    }
+                    db[start..start + page].copy_from_slice(bytes);
+                }
+            }
+            db.truncate(commit * page);
+        }
+        at += 24 + page;
+    }
+}
+
 /// Reads until the buffer is full or the file ends.
 fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut n = 0;
@@ -684,7 +845,7 @@ pub fn file_id(domain: &str, path: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use aes::cipher::{BlockEncryptMut, block_padding::Pkcs7};
     use plist::{Dictionary, Uid};
@@ -755,7 +916,7 @@ mod tests {
     }
 
     /// Writes a backup in Apple's layout. With a password, it is encrypted the way iOS does it.
-    fn make_backup(dir: &Path, files: &[(&str, &str, Vec<u8>)], password: Option<&str>) {
+    pub(crate) fn make_backup(dir: &Path, files: &[(&str, &str, Vec<u8>)], password: Option<&str>) {
         let mut info = Dictionary::new();
         info.insert("Device Name".into(), Value::String("Test iPhone".into()));
         Value::Dictionary(info)
@@ -805,6 +966,7 @@ mod tests {
             )
             .unwrap();
             let mut domains: Vec<&str> = files.iter().map(|f| f.0).collect();
+            domains.sort();
             domains.dedup();
             for d in domains {
                 db.execute(
@@ -1073,11 +1235,20 @@ mod tests {
                 "Media/PhotoData/Photos.sqlite",
                 blob(1_310_720, 4),
             ),
-            ("HomeDomain", "Library/SMS/sms.db", blob(4_194_304, 5)),
+            (
+                "HomeDomain",
+                "Library/SMS/sms.db",
+                crate::backupdata::tests::bytes_of(&crate::backupdata::tests::sms()),
+            ),
             (
                 "HomeDomain",
                 "Library/AddressBook/AddressBook.sqlitedb",
-                blob(786_432, 6),
+                crate::backupdata::tests::bytes_of(&crate::backupdata::tests::address_book()),
+            ),
+            (
+                "MediaDomain",
+                "Library/SMS/Attachments/ab/01/X/IMG_0001.JPG",
+                blob(48_000, 6),
             ),
             (
                 "HomeDomain",

@@ -89,28 +89,4 @@
     padding-left: 20px;
     line-height: 24px;
   }
-  .tabs {
-    display: flex;
-    gap: 4px;
-    border-bottom: 1px solid var(--line);
-    margin-bottom: 24px;
-  }
-  .tab {
-    height: 36px;
-    padding: 0 12px;
-    border: none;
-    background: none;
-    color: var(--text-2);
-    cursor: pointer;
-    border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
-    transition: color 140ms var(--ease), border-color 140ms var(--ease);
-  }
-  .tab:hover {
-    color: var(--text);
-  }
-  .tab.on {
-    color: var(--text);
-    border-bottom-color: var(--accent);
-  }
 </style>

@@ -12,6 +12,12 @@ iDeviceX is a free, open-source device manager. Connect your iPhone or iPad with
 
 Each backup is kept as its own version, so you can go back to last week's copy as well as today's. Unchanged files are shared between versions, so extra versions take little space. Restore and delete never change any other version.
 
+### Look inside any backup
+
+Open a backup, including ones made by Finder, iTunes or Apple Devices, and browse the files inside. Encrypted backups open with their password. Copy out just the files you need; the backup itself never changes.
+
+Read your messages and contacts straight from a backup. Save conversations as a web page or spreadsheet with their photos and attachments, and save contacts as a vCard or spreadsheet.
+
 ### Your files, both ways
 
 Copy files and folders between your computer and the device, or drag them into the window. Create, rename and delete folders, and undo the last rename or delete.
@@ -37,6 +43,7 @@ Watch the device's live log, export crash reports, and restart or shut down the 
 - The app never connects to the internet.
 - No accounts, no tracking, no adverts.
 - Your backups, settings and exports stay on your computer, in folders you choose.
+- A backup password is used only to unlock the backup while it is open. It is never saved.
 - The app talks only to your iPhone or iPad, over the USB cable or your own Wi-Fi network.
 
 ## Download
@@ -89,6 +96,24 @@ To protect your backups with a password, select **Turn on** next to **Encryption
 
 > [!IMPORTANT]
 > Turn off **Find My** on the device before you restore. The device refuses the restore while it is on.
+
+### Open a backup
+
+1. Select **Backups** in the sidebar.
+2. Find the backup, then select **Open**.
+3. If the backup is encrypted, enter its password and select **Unlock**. This takes a few seconds.
+4. Double-click folders to look inside. App folders are under **Apps**.
+5. Select the files or folders you want, then select **Copy to computer** and choose a folder.
+
+Backups from iOS 10.2 and later can be opened.
+
+### Save messages and contacts
+
+1. Open a backup, then select **Messages** or **Contacts**. These tabs appear when the backup holds them.
+2. For messages, select a conversation to read it. Select **Export conversation** or **Export all**, tick **Web page (HTML)**, **Spreadsheet (CSV)** and **Include attachments** as you like, then select **Choose folder…**.
+3. For contacts, select **Export vCard** or **Export CSV** and choose where to save the file.
+
+Each message export goes into a new folder, with one folder per conversation. Nothing is overwritten.
 
 ### Copy files
 
@@ -157,6 +182,11 @@ The built app also checks itself without opening a window:
 
 It prints the version and exits with 0 when all checks pass.
 
+To try the app without an iPhone, write a demo encrypted backup with made-up data into a backup folder. Its password is `demo-password`.
+
+    cd src-tauri
+    IDEVICEX_DEMO_DIR="<backup folder>" cargo test --lib write_demo_backup -- --ignored
+
 </details>
 
 <details>
@@ -177,6 +207,8 @@ flowchart LR
 - `device.rs`: finding, pairing and reading devices.
 - `files.rs`: file transfer, rename, delete and undo.
 - `backup.rs`: backups, versions and restore.
+- `backupread.rs`: opening and unlocking backups, and copying files out of them.
+- `backupdata.rs`: messages and contacts from backups, and their exports.
 - `apps.rs`, `tools.rs`: apps, console and crash reports.
 - `appdata.rs`: the portable data folder and settings.
 - `ops.rs`: progress and Cancel for long tasks.
@@ -185,6 +217,7 @@ Safety rules in the code:
 
 - Each backup version is a set of hard links. Before a file is written, its link is removed, so other versions never change.
 - Restore works on a linked copy of the backup, never on the original.
+- An encrypted backup is decrypted in memory only. Nothing decrypted is written to disk except files you copy out.
 - Before a file on the device is deleted, a copy is saved so **Undo** can put it back.
 - Files deleted on the computer go to the Trash or Recycle Bin.
 - The Photos library folders on the device (`DCIM`, `PhotoData`) are read-only.

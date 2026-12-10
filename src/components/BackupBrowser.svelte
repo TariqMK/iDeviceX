@@ -1,16 +1,19 @@
-<!-- Browse the files inside a backup and copy them to the computer. Unlocks encrypted backups with their password. -->
+<!-- An open backup: its files, messages and contacts, with copy and export. Unlocks encrypted backups with their password. -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { ArrowLeft, Download, File, Folder, LoaderCircle, Lock } from "@lucide/svelte";
   import { api, bytes, errText, when, type BackupEntry, type BEntry, type OpenedBackup } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
+  import BackupMessages from "./BackupMessages.svelte";
+  import BackupContacts from "./BackupContacts.svelte";
 
   let { backup }: { backup: BackupEntry } = $props();
 
   type Place = { name: string; domain: string; path: string };
   let session = $state<OpenedBackup | null>(null);
-  let status = $state("Opening…");
+  // svelte-ignore state_referenced_locally
+  let status = $state(backup.encrypted ? "Waiting for the password…" : "Opening…");
   let failed = $state("");
   let trail = $state<Place[]>([]);
   let entries = $state<BEntry[]>([]);
@@ -18,6 +21,8 @@
   let listError = $state("");
   let loading = $state(false);
   let closed = false;
+  let tabs = $state<string[]>(["Files"]);
+  let tab = $state("Files");
 
   const key = (e: BEntry) => `${e.domain}\u0000${e.path}`;
   let here = $derived(trail.at(-1) ?? { name: "", domain: "", path: "" });
@@ -50,6 +55,9 @@
         const s = await api.backupOpen(backup.path, password);
         if (closed) return void api.backupClose(s.id);
         session = s;
+        api.backupContents(s.id).then((c) => {
+          tabs = ["Files", ...(c.messages ? ["Messages"] : []), ...(c.contacts ? ["Contacts"] : [])];
+        });
         break;
       } catch (e) {
         const msg = errText(e);
@@ -133,6 +141,18 @@
   {:else if !session}
     <p class="t-2 status"><LoaderCircle size={16} strokeWidth={1.5} class="spin" />{status}</p>
   {:else}
+    {#if tabs.length > 1}
+      <div class="tabs" role="tablist">
+        {#each tabs as t}
+          <button class="tab" class:on={tab === t} role="tab" aria-selected={tab === t} onclick={() => (tab = t)}>{t}</button>
+        {/each}
+      </div>
+    {/if}
+    {#if tab === "Messages"}
+      <BackupMessages id={session.id} />
+    {:else if tab === "Contacts"}
+      <BackupContacts id={session.id} deviceName={session.device_name} />
+    {:else}
     <div class="bar">
       <nav class="crumbs" aria-label="Folder">
         <button class="crumb" onclick={() => goTo(0)}>Backup</button>
@@ -171,6 +191,7 @@
     <p class="hint t-muted">
       Double-click a folder to open it. Copies are new files on your computer; the backup is never changed.
     </p>
+    {/if}
   {/if}
 </div>
 

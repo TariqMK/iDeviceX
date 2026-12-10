@@ -3,6 +3,7 @@
 mod appdata;
 mod apps;
 mod backup;
+mod backupdata;
 mod backupread;
 mod device;
 mod files;
@@ -590,6 +591,142 @@ async fn backup_export(
     Ok(msg)
 }
 
+// ---------- Data inside backups ----------
+
+#[derive(Serialize)]
+struct BackupContents {
+    messages: bool,
+    contacts: bool,
+}
+
+/// Which data views a backup can show.
+#[tauri::command]
+fn backup_contents(state: State<AppState>, id: String) -> R<BackupContents> {
+    let s = open_backup(&state, &id)?;
+    Ok(BackupContents {
+        messages: backupdata::has_messages(&s),
+        contacts: backupdata::has_contacts(&s),
+    })
+}
+
+#[tauri::command]
+async fn backup_contacts(state: State<'_, AppState>, id: String) -> R<Vec<backupdata::Contact>> {
+    let s = open_backup(&state, &id)?;
+    tokio::task::spawn_blocking(move || backupdata::contacts(&s))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Saves all contacts as one vCard (.vcf) or CSV file at the path the user chose.
+#[tauri::command]
+async fn backup_save_contacts(
+    state: State<'_, AppState>,
+    id: String,
+    path: String,
+    format: String,
+) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    tokio::task::spawn_blocking(move || {
+        let people = backupdata::contacts(&s)?;
+        let body = if format == "csv" {
+            backupdata::contacts_csv(&people)
+        } else {
+            backupdata::vcard(&people)
+        };
+        std::fs::write(&path, body).map_err(|e| format!("Could not save {path}: {e}"))?;
+        Ok(format!(
+            "Saved {} contact{}.",
+            people.len(),
+            if people.len() == 1 { "" } else { "s" }
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn backup_conversations(
+    state: State<'_, AppState>,
+    id: String,
+) -> R<Vec<backupdata::Conversation>> {
+    let s = open_backup(&state, &id)?;
+    tokio::task::spawn_blocking(move || backupdata::conversations(&s, &backupdata::name_book(&s)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn backup_messages(
+    state: State<'_, AppState>,
+    id: String,
+    chat: i64,
+) -> R<Vec<backupdata::Message>> {
+    let s = open_backup(&state, &id)?;
+    tokio::task::spawn_blocking(move || backupdata::messages(&s, chat, &backupdata::name_book(&s)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Exports conversations as HTML and/or CSV, with their attachments if asked, into a new folder.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn backup_export_messages(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    chats: Vec<i64>,
+    dest: String,
+    html: bool,
+    csv: bool,
+    attachments: bool,
+    op_id: String,
+) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    let token = state.ops.start(&op_id);
+    let t = token.clone();
+    let op = op_id.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let rep = Reporter::new(&app, &op);
+        let opt = backupdata::ExportOptions {
+            html,
+            csv,
+            attachments,
+        };
+        backupdata::export_messages(
+            &s,
+            &chats,
+            Path::new(&dest),
+            &opt,
+            &t,
+            &|done, total, name| rep.report(done, total, false, name.to_string()),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    state.ops.finish(&op_id);
+    let (convs, msgs, saved, missing, root) = r?;
+    let plural = |n: u64, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+    let mut msg = format!(
+        "Exported {} ({}) to {}.",
+        plural(convs, "conversation"),
+        plural(msgs, "message"),
+        root.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    );
+    if attachments {
+        msg.push_str(&format!(" Saved {}.", plural(saved, "attachment")));
+        if missing > 0 {
+            msg.push_str(&format!(
+                " {} not in the backup.",
+                plural(missing, "attachment")
+            ));
+        }
+    }
+    Ok(msg)
+}
+
 // ---------- Tools ----------
 
 #[tauri::command]
@@ -761,6 +898,12 @@ pub fn run() {
             backup_close,
             backup_list,
             backup_export,
+            backup_contents,
+            backup_contacts,
+            backup_save_contacts,
+            backup_conversations,
+            backup_messages,
+            backup_export_messages,
         ])
         .run(context())
         .expect("error while running iDeviceX");
