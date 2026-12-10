@@ -1,6 +1,7 @@
 // Finds the portable data folder next to the app and loads or saves settings.json in it.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const DATA_FOLDER: &str = "iDeviceX-data";
@@ -45,6 +46,10 @@ pub fn check_writable(dir: &Path) -> Result<(), String> {
 pub struct Settings {
     /// Where new backups are saved. Empty means "Backups" inside the data folder.
     pub backup_folder: String,
+    /// Backup folders chosen for single devices, by UDID. These win over `backup_folder`.
+    pub device_folders: BTreeMap<String, String>,
+    /// Folders that were used for backups before and may still hold some. They stay in the list.
+    pub past_folders: Vec<String>,
 }
 
 impl Settings {
@@ -53,6 +58,34 @@ impl Settings {
             data.join("Backups")
         } else {
             PathBuf::from(&self.backup_folder)
+        }
+    }
+
+    /// Where backups of one device go.
+    pub fn root_for(&self, data: &Path, udid: &str) -> PathBuf {
+        match self.device_folders.get(&udid.to_uppercase()) {
+            Some(f) if !f.trim().is_empty() => PathBuf::from(f),
+            _ => self.backup_root(data),
+        }
+    }
+
+    /// Every folder that may hold iDeviceX backups: the main one, each device's, and earlier ones.
+    pub fn all_roots(&self, data: &Path) -> Vec<PathBuf> {
+        let mut out = vec![self.backup_root(data)];
+        let more = self.device_folders.values().chain(self.past_folders.iter());
+        for f in more.filter(|f| !f.trim().is_empty()).map(PathBuf::from) {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+        out
+    }
+
+    /// Remembers a folder that is no longer used for new backups, so its backups stay listed.
+    pub fn remember(&mut self, old: PathBuf) {
+        let s = old.to_string_lossy().to_string();
+        if !self.past_folders.contains(&s) {
+            self.past_folders.push(s);
         }
     }
 }
@@ -145,6 +178,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = Settings {
             backup_folder: "/tmp/x".into(),
+            ..Default::default()
         };
         save_settings(dir.path(), &s).unwrap();
         assert_eq!(load_settings(dir.path()).settings, s);
@@ -154,5 +188,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_settings(dir.path()).settings.backup_folder, "/b");
+    }
+
+    #[test]
+    fn device_folders_and_past_folders() {
+        let data = Path::new("/data");
+        let mut s = Settings::default();
+        s.device_folders.insert("ABC".into(), "/ext/abc".into());
+        assert_eq!(s.root_for(data, "abc"), PathBuf::from("/ext/abc"));
+        assert_eq!(s.root_for(data, "other"), data.join("Backups"));
+        s.remember(PathBuf::from("/old"));
+        s.remember(PathBuf::from("/old"));
+        s.remember(data.join("Backups"));
+        assert_eq!(
+            s.all_roots(data),
+            [
+                data.join("Backups"),
+                PathBuf::from("/ext/abc"),
+                PathBuf::from("/old")
+            ]
+        );
     }
 }

@@ -31,28 +31,33 @@
     ui.browse = null;
   }
 
+  let store = "password store";
+  let remember = false;
+
   async function askPassword(note: string): Promise<string | null> {
     const v = await ui.ask({
       title: `Unlock the backup of ${backup.device_name}`,
       body:
         note ||
         "This backup is encrypted. Enter the password that was set when backup encryption was turned on. iDeviceX keeps the unlocked keys in memory only while the backup is open.",
-      fields: [{ key: "pw", label: "Backup password", type: "password" }],
+      fields: [
+        { key: "pw", label: "Backup password", type: "password" },
+        { key: "remember", label: `Remember the password in ${store}`, type: "checkbox" },
+      ],
       confirm: "Unlock",
     });
+    remember = v?.remember === "1";
     return v ? v.pw : null;
   }
 
   async function start() {
+    store = await api.passwordStoreName().catch(() => store);
+    // The first try sends no password: iDeviceX uses a saved one if there is one.
     let password: string | null = null;
-    if (backup.encrypted) {
-      password = await askPassword("");
-      if (password === null) return back();
-    }
     for (;;) {
-      status = password ? "Unlocking the backup. This takes a few seconds…" : "Opening…";
+      status = password || backup.encrypted ? "Unlocking the backup. This takes a few seconds…" : "Opening…";
       try {
-        const s = await api.backupOpen(backup.path, password);
+        const s = await api.backupOpen(backup.path, password, remember);
         if (closed) return void api.backupClose(s.id);
         session = s;
         api.backupContents(s.id).then((c) => {
@@ -62,7 +67,9 @@
       } catch (e) {
         const msg = errText(e);
         if (msg.startsWith("This backup is encrypted") || msg.startsWith("Wrong password")) {
-          password = await askPassword(msg.startsWith("Wrong") ? msg : "");
+          status = "Waiting for the password…";
+          const note = msg.startsWith("Wrong") ? msg : msg.includes("saved in") ? msg : "";
+          password = await askPassword(note);
           if (password === null) return back();
           continue;
         }

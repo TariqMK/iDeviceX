@@ -32,6 +32,12 @@
       <h2 id="dlg-title">{d.title}</h2>
       {#if d.body}<p class="body">{d.body}</p>{/if}
       {#each d.fields ?? [] as f, i (f.key)}
+        {#if f.type === "checkbox"}
+          <label class="check">
+            <input type="checkbox" checked={values[f.key] === "1"} onchange={(e) => (values[f.key] = e.currentTarget.checked ? "1" : "")} />
+            <span>{f.label}</span>
+          </label>
+        {:else}
         <label class="field">
           <span>{f.label}</span>
           {#if i === 0}
@@ -40,6 +46,7 @@
             <input type={f.type ?? "text"} bind:value={values[f.key]} autocomplete="off" />
           {/if}
         </label>
+        {/if}
       {/each}
       <div class="actions">
         {#if d.cancel !== null}
@@ -57,6 +64,13 @@
 {/if}
 
 <style>
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    color: var(--text-2);
+  }
   .scrim {
     position: fixed;
     inset: 0;

@@ -1,7 +1,8 @@
-<!-- Table of backups with Open, Show in folder, Restore and Delete (to the Trash). -->
+<!-- Table of backups with Open, Show in folder, Export a copy, Restore and Delete (to the Trash). -->
 <script lang="ts">
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { FolderOpen, FolderSearch, Lock, RotateCcw, Trash2 } from "@lucide/svelte";
+  import { open } from "@tauri-apps/plugin-dialog";
+  import { Archive, FolderOpen, FolderSearch, Lock, RotateCcw, Trash2 } from "@lucide/svelte";
   import { api, bytes, errText, fileManager, trashName, when, type BackupEntry, type DeviceSummary } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
@@ -56,15 +57,30 @@
       target = pick;
     }
     const fields = b.encrypted ? [{ key: "pw", label: "Backup password", type: "password" as const }] : [];
+    const saved = b.encrypted ? await api.savedPassword(b.udid).catch(() => false) : false;
+    const store = saved ? await api.passwordStoreName().catch(() => "the password store") : "";
     const v = await ui.ask({
       title: `Restore ${target.name}?`,
-      body: `All content and settings on ${target.name} are replaced with the backup of ${b.device_name} from ${when(b.date)}. Turn off Find My on the device first. The backup itself is not changed.`,
+      body: `All content and settings on ${target.name} are replaced with the backup of ${b.device_name} from ${when(b.date)}. Turn off Find My on the device first. The backup itself is not changed.${saved ? ` Leave the password empty to use the one saved in ${store}.` : ""}`,
       fields,
       confirm: "Restore",
       danger: true,
     });
     if (!v) return;
     await ui.run(`Restore ${target.name}`, (id) => api.restore(target.udid, b.path, v.pw ?? null, id));
+  }
+
+  async function exportCopy(b: BackupEntry) {
+    const v = await ui.ask({
+      title: "Export a copy of this backup",
+      body: `${b.device_name}, ${when(b.date)}${b.path in sizes ? `, ${bytes(sizes[b.path])}` : ""}. The copy holds the backup folder itself, so Finder, iTunes, Apple Devices or iDeviceX can use it again. The backup here is not changed.`,
+      fields: [{ key: "zip", label: "Save as one .zip file (otherwise a folder)", type: "checkbox", value: "1" }],
+      confirm: "Choose folder…",
+    });
+    if (!v) return;
+    const dest = await open({ directory: true, title: "Choose where to save the copy" });
+    if (!dest || Array.isArray(dest)) return;
+    await ui.run(`Export backup of ${b.device_name}`, (id) => api.backupExportCopy(b.path, dest, v.zip === "1", id));
   }
 
   async function remove(b: BackupEntry) {
@@ -111,6 +127,9 @@
             <td class="right actions">
               <button class="btn quiet" title={`Show in ${fileManager}`} aria-label={`Show in ${fileManager}`} onclick={() => revealItemInDir(b.path)}>
                 <FolderSearch size={16} strokeWidth={1.5} />
+              </button>
+              <button class="btn quiet" title="Export a copy" aria-label="Export a copy" onclick={() => exportCopy(b)}>
+                <Archive size={16} strokeWidth={1.5} />
               </button>
               <button class="btn quiet" onclick={() => (ui.browse = b)}><FolderOpen size={16} strokeWidth={1.5} />Open</button>
               <button class="btn quiet" onclick={() => restore(b)}><RotateCcw size={16} strokeWidth={1.5} />Restore</button>

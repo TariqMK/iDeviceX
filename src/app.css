@@ -148,7 +148,8 @@ p {
 
 input[type="text"],
 input[type="password"],
-input[type="search"] {
+input[type="search"],
+select {
   height: 32px;
   padding: 0 10px;
   border-radius: 8px;
@@ -156,7 +157,8 @@ input[type="search"] {
   background: var(--card);
   outline: none;
 }
-input:focus {
+input:focus,
+select:focus {
   border-color: var(--accent);
 }
 

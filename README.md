@@ -10,7 +10,7 @@ iDeviceX is a free, open-source device manager. Connect your iPhone or iPad with
 
 ### Backups that keep earlier versions
 
-Each backup is kept as its own version, so you can go back to last week's copy as well as today's. Unchanged files are shared between versions, so extra versions take little space. Restore and delete never change any other version.
+Each backup is kept as its own version, so you can go back to last week's copy as well as today's. Unchanged files are shared between versions, so extra versions take little space. Restore and delete never change any other version. Keep each device's backups in its own folder, such as an external drive, and export a copy of any backup as a folder or a single .zip file.
 
 ### Look inside any backup
 
@@ -24,7 +24,7 @@ Copy files and folders between your computer and the device, or drag them into t
 
 ### Photos and videos
 
-See every photo and video grouped by month, select the ones you want, and copy them to your computer.
+See every photo and video grouped by month or by album, select the ones you want, and copy them to your computer. Convert HEIC photos to JPEG or PNG as they are copied.
 
 ### Apps
 
@@ -36,14 +36,14 @@ See storage use, battery charge, battery health and charge cycles, and the devic
 
 ### Tools
 
-Watch the device's live log, export crash reports, and restart or shut down the device.
+Watch the device's live log, export crash reports and the pairing record, and restart or shut down the device. Keep an exported pairing record private: anyone who has it can read data from the unlocked device.
 
 ## Privacy
 
 - The app never connects to the internet.
 - No accounts, no tracking, no adverts.
 - Your backups, settings and exports stay on your computer, in folders you choose.
-- A backup password is used only to unlock the backup while it is open. It is never saved.
+- A backup password is saved only if you tick **Remember the password**, and then only in your system's password store (Keychain on macOS, Credential Manager on Windows, the Secret Service on Linux). Otherwise it is used only while the backup is open.
 - The app talks only to your iPhone or iPad, over the USB cable or your own Wi-Fi network.
 
 ## Download
@@ -65,6 +65,8 @@ The app will run on:
 2. Delete the app.
 3. Delete the `iDeviceX-data` folder next to the app. It holds your settings and, unless you chose another folder, your backups.
 
+If you saved backup passwords, select **Forget it** on each device's **Backup** tab before you delete the app. Or remove the entries named `iDeviceX backup password` from your system's password store.
+
 > [!NOTE]
 > On macOS, the system's web view also keeps two small folders: `~/Library/WebKit/io.github.tariqmk.idevicex` and `~/Library/Caches/io.github.tariqmk.idevicex`. Delete them too to leave nothing behind.
 
@@ -83,7 +85,9 @@ The app will run on:
 2. Select **Back up now**.
 3. Wait for the progress bar to finish. Select **Cancel** to stop; the earlier versions stay as they were.
 
-To protect your backups with a password, select **Turn on** next to **Encryption**.
+To protect your backups with a password, select **Turn on** next to **Encryption**. Tick **Remember the password** to save it in your system's password store, so you don't have to type it to open or restore a backup. Select **Forget it** to remove it.
+
+To change the password, select **Change password**. Backups already made keep the password they were made with.
 
 > [!WARNING]
 > Keep the backup password somewhere safe. Without it, an encrypted backup cannot be restored.
@@ -92,7 +96,7 @@ To protect your backups with a password, select **Turn on** next to **Encryption
 
 1. Select **Backups** in the sidebar, or the **Backup** tab of a device.
 2. Find the version you want, then select **Restore**.
-3. Choose the device to restore to and confirm.
+3. Choose the device to restore to and confirm. If you saved the password, leave the password field empty.
 
 > [!IMPORTANT]
 > Turn off **Find My** on the device before you restore. The device refuses the restore while it is on.
@@ -115,6 +119,14 @@ Backups from iOS 10.2 and later can be opened.
 
 Each message export goes into a new folder, with one folder per conversation. Nothing is overwritten.
 
+### Export a copy of a backup
+
+1. Select **Backups** in the sidebar, or the **Backup** tab of a device.
+2. Find the backup, then select the export button (the box icon).
+3. Leave **Save as one .zip file** ticked, or untick it for a folder. Select **Choose folder…** and pick where to save it.
+
+The copy holds the backup folder itself, so Finder, iTunes, Apple Devices or iDeviceX can use it again. The backup you copied is not changed.
+
 ### Copy files
 
 1. Select the device, then select **Files**.
@@ -127,14 +139,28 @@ Nothing on your computer or the device is overwritten. A file with the same name
 ### Export photos
 
 1. Select the device, then select **Photos**.
-2. Select the photos and videos you want, or **Select all**.
-3. Select **Export** and choose a folder.
+2. To see one album, choose it from the menu that shows **All photos**.
+3. Select the photos and videos you want, or **Select all**.
+4. To convert HEIC photos, choose **HEIC to JPEG** or **HEIC to PNG** next to **Export**.
+5. Select **Export** and choose a folder.
+
+HEIC conversion uses the converter already on your computer:
+
+- macOS: built in.
+- Windows: needs the **HEIF Image Extensions** and **HEVC Video Extensions** from the Microsoft Store. Many PCs already have them.
+- Linux: needs libheif's tools, for example `sudo apt install libheif-examples`. Without them the option is greyed out.
+
+A photo that cannot be converted is kept as HEIC. Photos on the device are never changed.
 
 ### Change where backups are kept
 
 1. Select **Settings** in the sidebar.
 2. Next to **Backup folder**, select **Change…** and choose a folder. An external drive works.
 3. Select **Use default** to go back to the `iDeviceX-data` folder.
+
+To keep one device's backups somewhere else, open the device, select **Backup**, then **Change…** under **Back up now**. Select **Use main folder** to go back.
+
+Backups already saved in a folder you stop using stay where they are, and they still appear in the list.
 
 ## For developers
 
@@ -205,8 +231,10 @@ flowchart LR
 ```
 
 - `device.rs`: finding, pairing and reading devices.
-- `files.rs`: file transfer, rename, delete and undo.
-- `backup.rs`: backups, versions and restore.
+- `files.rs`: file transfer, rename, delete and undo, photos and albums.
+- `heic.rs`: HEIC to JPEG or PNG with the system's own converter.
+- `secrets.rs`: saved backup passwords in the system's password store.
+- `backup.rs`: backups, versions, restore and export.
 - `backupread.rs`: opening and unlocking backups, and copying files out of them.
 - `backupdata.rs`: messages and contacts from backups, and their exports.
 - `apps.rs`, `tools.rs`: apps, console and crash reports.

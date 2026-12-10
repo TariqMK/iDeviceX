@@ -217,6 +217,30 @@ pub async fn pair(udid: &str, cancel: CancellationToken) -> Result<(), String> {
     })
 }
 
+/// Saves this computer's pairing record for the device as a plist file. It holds the keys that
+/// let a computer talk to the device, so the file is made readable by its owner only.
+pub async fn export_pair_record(udid: &str, path: &std::path::Path) -> Result<(), String> {
+    let mut m = mux().await?;
+    let record = m.get_pair_record(udid).await.map_err(|_| {
+        "This computer is not paired with the device yet. Select Pair on the device page."
+            .to_string()
+    })?;
+    let bytes = record.serialize().map_err(friendly)?;
+    let tmp = path.with_extension("idevicex-part");
+    let write = || -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        std::io::Write::write_all(&mut opts.open(&tmp)?, &bytes)?;
+        std::fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not save {}: {e}", path.display())
+    })
+}
+
 pub async fn unpair(udid: &str) -> Result<(), String> {
     let p = provider(udid).await?;
     if let Ok(pf) = p.get_pairing_file().await {

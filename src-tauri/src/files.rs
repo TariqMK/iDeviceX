@@ -537,6 +537,129 @@ pub async fn list_photos(ac: &mut AfcClient, rep: &Reporter) -> Result<Vec<Photo
     Ok(out)
 }
 
+/// A user album from the Photos app, with the device paths of its photos and videos.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Album {
+    pub name: String,
+    pub paths: Vec<String>,
+}
+
+async fn read_whole(ac: &mut AfcClient, path: &str) -> Option<Vec<u8>> {
+    let mut fd = ac.open(path.to_string(), AfcFopenMode::RdOnly).await.ok()?;
+    let data = fd.read_entire().await.ok();
+    let _ = fd.close().await;
+    data
+}
+
+/// Reads the user's albums from the Photos library database on the device, in memory.
+pub async fn albums(ac: &mut AfcClient) -> Result<Vec<Album>, String> {
+    let db = read_whole(ac, "/PhotoData/Photos.sqlite")
+        .await
+        .ok_or("The Photos library on the device could not be read.")?;
+    let wal = read_whole(ac, "/PhotoData/Photos.sqlite-wal").await;
+    tokio::task::spawn_blocking(move || {
+        let c = crate::backupread::db_from_bytes(db, wal.as_deref(), "The Photos library")?;
+        albums_from(&c)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn table_columns(c: &rusqlite::Connection, table: &str) -> Vec<String> {
+    c.prepare(&format!("PRAGMA table_info({table})"))
+        .and_then(|mut st| {
+            st.query_map([], |r| r.get::<_, String>(1))
+                .map(|rows| rows.filter_map(Result::ok).collect())
+        })
+        .unwrap_or_default()
+}
+
+/// Albums from a Photos.sqlite database. Table names differ between iOS versions
+/// (ZASSET or ZGENERICASSET, and a join table such as Z_26ASSETS), so they are looked up.
+pub fn albums_from(c: &rusqlite::Connection) -> Result<Vec<Album>, String> {
+    let e = |e: rusqlite::Error| format!("Could not read the photo albums: {e}");
+    let tables: Vec<String> = c
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .and_then(|mut st| {
+            st.query_map([], |r| r.get(0))
+                .map(|r| r.filter_map(Result::ok).collect())
+        })
+        .map_err(e)?;
+    let asset = ["ZASSET", "ZGENERICASSET"]
+        .into_iter()
+        .find(|t| tables.iter().any(|x| x == t))
+        .ok_or("This version of the Photos library is not supported.")?;
+    if !tables.iter().any(|x| x == "ZGENERICALBUM") {
+        return Err("This version of the Photos library is not supported.".into());
+    }
+    // The join table has one column ending in ALBUMS and one ending in ASSETS.
+    let join = tables
+        .iter()
+        .filter(|t| t.starts_with("Z_") && t.ends_with("ASSETS"))
+        .find_map(|t| {
+            let cols = table_columns(c, t);
+            let album = cols.iter().find(|x| x.ends_with("ALBUMS"))?.clone();
+            let item = cols
+                .iter()
+                .find(|x| x.ends_with("ASSETS") && !x.starts_with("Z_FOK"))?
+                .clone();
+            let order = cols.iter().find(|x| x.starts_with("Z_FOK")).cloned();
+            Some((t.clone(), album, item, order))
+        })
+        .ok_or("This version of the Photos library is not supported.")?;
+    let (jt, album_col, item_col, order_col) = join;
+    let not_trashed = |t: &str, alias: &str| {
+        if table_columns(c, t).iter().any(|x| x == "ZTRASHEDSTATE") {
+            format!("AND COALESCE({alias}.ZTRASHEDSTATE, 0) = 0")
+        } else {
+            String::new()
+        }
+    };
+    let sql = format!(
+        "SELECT a.Z_PK, a.ZTITLE, s.ZDIRECTORY, s.ZFILENAME FROM ZGENERICALBUM a \
+         JOIN {jt} j ON j.{album_col} = a.Z_PK JOIN {asset} s ON s.Z_PK = j.{item_col} \
+         WHERE a.ZKIND = 2 AND a.ZTITLE IS NOT NULL {} {} ORDER BY a.ZTITLE COLLATE NOCASE, a.Z_PK, {}",
+        not_trashed("ZGENERICALBUM", "a"),
+        not_trashed(asset, "s"),
+        order_col
+            .map(|o| format!("j.{o}"))
+            .unwrap_or_else(|| "s.Z_PK".into()),
+    );
+    let mut st = c.prepare(&sql).map_err(e)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            ))
+        })
+        .map_err(e)?;
+    let mut out: Vec<(i64, Album)> = Vec::new();
+    for (id, title, dir, file) in rows.filter_map(Result::ok) {
+        if file.is_empty() {
+            continue;
+        }
+        if out.last().is_none_or(|(last, _)| *last != id) {
+            out.push((
+                id,
+                Album {
+                    name: title,
+                    paths: vec![],
+                },
+            ));
+        }
+        let dir = dir.trim_matches('/');
+        out.last_mut()
+            .unwrap()
+            .1
+            .paths
+            .push(format!("/{dir}/{file}"));
+    }
+    Ok(out.into_iter().map(|(_, a)| a).collect())
+}
+
 /// Small JPEG previews that iOS keeps for each photo, as data URLs.
 pub async fn thumbnails(ac: &mut AfcClient, paths: &[String]) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
@@ -602,6 +725,37 @@ mod tests {
             dir.path().join("a (3).txt")
         );
         assert_eq!(unique_local(dir.path(), "noext"), dir.path().join("noext"));
+    }
+
+    #[test]
+    fn reads_photo_albums() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE ZGENERICALBUM (Z_PK INTEGER PRIMARY KEY, ZKIND INTEGER, ZTITLE TEXT, ZTRASHEDSTATE INTEGER);
+             CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZDIRECTORY TEXT, ZFILENAME TEXT, ZTRASHEDSTATE INTEGER);
+             CREATE TABLE Z_30ASSETS (Z_30ALBUMS INTEGER, Z_3ASSETS INTEGER, Z_FOK_3ASSETS INTEGER);
+             INSERT INTO ZGENERICALBUM VALUES (1, 2, 'Walks', 0), (2, 2, 'birthdays', 0), (3, 1505, 'Shared', 0), (4, 2, 'Old', 1);
+             INSERT INTO ZASSET VALUES (1, 'DCIM/100APPLE', 'IMG_0001.HEIC', 0), (2, 'DCIM/100APPLE', 'IMG_0002.JPG', 0), (3, 'DCIM/101APPLE', 'IMG_0100.MOV', 1);
+             INSERT INTO Z_30ASSETS VALUES (1, 2, 1), (1, 1, 2), (1, 3, 3), (2, 1, 1), (3, 1, 1), (4, 1, 1);",
+        )
+        .unwrap();
+        let a = albums_from(&c).unwrap();
+        assert_eq!(
+            a,
+            [
+                Album {
+                    name: "birthdays".into(),
+                    paths: vec!["/DCIM/100APPLE/IMG_0001.HEIC".into()]
+                },
+                Album {
+                    name: "Walks".into(),
+                    paths: vec![
+                        "/DCIM/100APPLE/IMG_0002.JPG".into(),
+                        "/DCIM/100APPLE/IMG_0001.HEIC".into()
+                    ]
+                },
+            ]
+        );
     }
 
     #[test]

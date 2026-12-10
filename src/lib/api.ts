@@ -41,6 +41,7 @@ export type Overview = {
 
 export type Entry = { name: string; path: string; is_dir: boolean; size: number; modified: number };
 export type Photo = { path: string; name: string; size: number; modified: number; video: boolean };
+export type Album = { name: string; paths: string[] };
 export type App = {
   bundle_id: string;
   name: string;
@@ -149,12 +150,26 @@ export const api = {
   listBackups: () => invoke<BackupList>("list_backups"),
   backupSize: (path: string) => invoke<number>("backup_size", { path }),
   startBackup: (udid: string, opId: string) => invoke<string>("start_backup", { udid, opId }),
-  setEncryption: (udid: string, oldPassword: string | null, newPassword: string | null, opId: string) =>
-    invoke<void>("set_backup_encryption", { udid, oldPassword, newPassword, opId }),
+  setEncryption: (udid: string, oldPassword: string | null, newPassword: string | null, remember: boolean, opId: string) =>
+    invoke<string>("set_backup_encryption", { udid, oldPassword, newPassword, remember, opId }),
   restore: (udid: string, path: string, password: string | null, opId: string) =>
     invoke<string>("restore_backup", { udid, path, password, opId }),
   deleteBackup: (path: string) => invoke<void>("delete_backup", { path }),
-  backupOpen: (path: string, password: string | null) => invoke<OpenedBackup>("backup_open", { path, password }),
+  backupOpen: (path: string, password: string | null, remember = false) =>
+    invoke<OpenedBackup>("backup_open", { path, password, remember }),
+  savedPassword: (udid: string) => invoke<boolean>("saved_password", { udid }),
+  forgetPassword: (udid: string) => invoke<void>("forget_password", { udid }),
+  passwordStoreName: () => invoke<string>("password_store_name"),
+  deviceBackupFolder: (udid: string) => invoke<{ path: string; custom: boolean }>("device_backup_folder", { udid }),
+  setDeviceBackupFolder: (udid: string, folder: string) =>
+    invoke<{ path: string; custom: boolean }>("set_device_backup_folder", { udid, folder }),
+  backupExportCopy: (path: string, dest: string, zip: boolean, opId: string) =>
+    invoke<string>("backup_export_copy", { path, dest, zip, opId }),
+  photoAlbums: (udid: string) => invoke<Album[]>("photo_albums", { udid }),
+  heicSupport: () => invoke<{ available: boolean; note: string }>("heic_support"),
+  exportPhotos: (udid: string, paths: string[], dest: string, convert: "jpeg" | "png" | null, opId: string) =>
+    invoke<string>("export_photos", { udid, paths, dest, convert, opId }),
+  exportPairRecord: (udid: string, path: string) => invoke<void>("export_pair_record", { udid, path }),
   backupClose: (id: string) => invoke<void>("backup_close", { id }),
   backupList: (id: string, domain: string, dir: string) => invoke<BEntry[]>("backup_list", { id, domain, dir }),
   backupExport: (id: string, items: [string, string][], dest: string, opId: string) =>

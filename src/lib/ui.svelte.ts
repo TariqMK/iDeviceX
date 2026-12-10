@@ -15,7 +15,8 @@ export type Op = {
   cancellable: boolean;
 };
 
-type Field = { key: string; label: string; type?: "text" | "password"; value?: string };
+/** A checkbox field gives "1" when ticked and "" when not. */
+type Field = { key: string; label: string; type?: "text" | "password" | "checkbox"; value?: string };
 export type DialogSpec = {
   title: string;
   body?: string;

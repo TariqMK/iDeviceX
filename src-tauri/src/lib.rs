@@ -7,7 +7,9 @@ mod backupdata;
 mod backupread;
 mod device;
 mod files;
+mod heic;
 mod ops;
+mod secrets;
 mod tools;
 
 use appdata::Settings;
@@ -37,6 +39,14 @@ pub struct AppState {
 impl AppState {
     fn backup_root(&self) -> PathBuf {
         self.settings.lock().unwrap().backup_root(&self.data)
+    }
+    /// Where new backups of this device go.
+    fn root_for(&self, udid: &str) -> PathBuf {
+        self.settings.lock().unwrap().root_for(&self.data, udid)
+    }
+    /// Every folder that may hold iDeviceX backups.
+    fn backup_roots(&self) -> Vec<PathBuf> {
+        self.settings.lock().unwrap().all_roots(&self.data)
     }
     fn ready(&self) -> Result<(), String> {
         match &self.data_error {
@@ -95,10 +105,57 @@ fn set_backup_folder(state: State<AppState>, folder: String) -> R<String> {
     state.ready()?;
     let mut s = state.settings.lock().unwrap();
     let mut next = s.clone();
+    // Backups already in the old folder stay listed.
+    next.remember(s.backup_root(&state.data));
     next.backup_folder = folder;
     appdata::save_settings(&state.data, &next)?;
     *s = next;
     Ok(s.backup_root(&state.data).to_string_lossy().into())
+}
+
+#[derive(Serialize)]
+struct DeviceFolder {
+    path: String,
+    /// True when this device has its own folder rather than the main one.
+    custom: bool,
+}
+
+#[tauri::command]
+fn device_backup_folder(state: State<AppState>, udid: String) -> DeviceFolder {
+    let s = state.settings.lock().unwrap();
+    DeviceFolder {
+        path: s.root_for(&state.data, &udid).to_string_lossy().into(),
+        custom: s.device_folders.contains_key(&udid.to_uppercase()),
+    }
+}
+
+/// Sets the folder for one device's backups. An empty folder means the main backup folder.
+#[tauri::command]
+fn set_device_backup_folder(
+    state: State<AppState>,
+    udid: String,
+    folder: String,
+) -> R<DeviceFolder> {
+    state.ready()?;
+    if !folder.trim().is_empty() {
+        std::fs::create_dir_all(&folder).map_err(|e| format!("Could not use {folder}: {e}"))?;
+        appdata::check_writable(Path::new(&folder))?;
+    }
+    let mut s = state.settings.lock().unwrap();
+    let mut next = s.clone();
+    let key = udid.to_uppercase();
+    next.remember(s.root_for(&state.data, &udid));
+    if folder.trim().is_empty() {
+        next.device_folders.remove(&key);
+    } else {
+        next.device_folders.insert(key.clone(), folder);
+    }
+    appdata::save_settings(&state.data, &next)?;
+    *s = next;
+    Ok(DeviceFolder {
+        path: s.root_for(&state.data, &udid).to_string_lossy().into(),
+        custom: s.device_folders.contains_key(&key),
+    })
 }
 
 #[tauri::command]
@@ -389,7 +446,117 @@ async fn uninstall_app(udid: String, bundle_id: String) -> R<()> {
     apps::uninstall(&udid, &bundle_id).await
 }
 
+/// Copies a backup to a folder of the user's choice, as a folder or a .zip file.
+#[tauri::command]
+async fn backup_export_copy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    dest: String,
+    zip: bool,
+    op_id: String,
+) -> R<String> {
+    let roots = state.backup_roots();
+    let token = state.ops.start(&op_id);
+    let t = token.clone();
+    let op = op_id.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let entry = backup::known(Path::new(&path), &roots)?;
+        let rep = Reporter::new(&app, &op);
+        backup::export(&entry, Path::new(&dest), zip, &t, &|done, total, name| {
+            rep.report(done, total, true, format!("Copying {name}"))
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    state.ops.finish(&op_id);
+    let (out, files) = r?;
+    Ok(format!(
+        "Exported {files} file{} to {}.",
+        if files == 1 { "" } else { "s" },
+        out.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    ))
+}
+
 // ---------- Photos ----------
+
+#[tauri::command]
+async fn photo_albums(udid: String) -> R<Vec<files::Album>> {
+    let mut ac = files::open(&udid, "media").await?;
+    files::albums(&mut ac).await
+}
+
+#[tauri::command]
+fn heic_support() -> heic::Support {
+    heic::support()
+}
+
+/// Copies photos to the computer. With `convert` set to "jpeg" or "png", HEIC photos are
+/// converted after copying; any that cannot be converted are kept as HEIC.
+#[tauri::command]
+async fn export_photos(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    udid: String,
+    paths: Vec<String>,
+    dest: String,
+    convert: Option<String>,
+    op_id: String,
+) -> R<String> {
+    let token = state.ops.start(&op_id);
+    let rep = Reporter::new(&app, &op_id);
+    let r = async {
+        let mut ac = files::open(&udid, "media").await?;
+        let mut c = Copy {
+            rep: &rep,
+            cancel: &token,
+            done: 0,
+            total: 0,
+            files: 0,
+        };
+        let tops = files::download(&mut ac, &paths, Path::new(&dest), &mut c).await?;
+        let mut msg = summary("Copied", c.files, c.done);
+        if let Some(fmt) = convert.filter(|f| f == "jpeg" || f == "png") {
+            let png = fmt == "png";
+            let t = token.clone();
+            let app2 = app.clone();
+            let op = op_id.clone();
+            let (done, kept) = tokio::task::spawn_blocking(move || {
+                let rep = Reporter::new(&app2, &op);
+                heic::convert_exported(&tops, png, &t, &|n, total| {
+                    rep.report(
+                        n,
+                        total,
+                        false,
+                        format!("Converting {n} of {total} HEIC photos"),
+                    )
+                })
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            let kind = if png { "PNG" } else { "JPEG" };
+            if done > 0 {
+                msg.push_str(&format!(
+                    " Converted {done} HEIC photo{} to {kind}.",
+                    if done == 1 { "" } else { "s" }
+                ));
+            }
+            if kept > 0 {
+                msg.push_str(&format!(
+                    " {kept} could not be converted and {} kept as HEIC.",
+                    if kept == 1 { "was" } else { "were" }
+                ));
+            }
+        }
+        Ok(msg)
+    }
+    .await;
+    state.ops.finish(&op_id);
+    r
+}
 
 #[tauri::command]
 async fn list_photos(app: AppHandle, udid: String, op_id: String) -> R<Vec<files::Photo>> {
@@ -408,8 +575,8 @@ async fn photo_thumbnails(udid: String, paths: Vec<String>) -> R<Vec<(String, Op
 
 #[tauri::command]
 async fn list_backups(state: State<'_, AppState>) -> R<backup::BackupList> {
-    let root = state.backup_root();
-    tokio::task::spawn_blocking(move || backup::list(&root))
+    let roots = state.backup_roots();
+    tokio::task::spawn_blocking(move || backup::list(&roots))
         .await
         .map_err(|e| e.to_string())
 }
@@ -431,7 +598,7 @@ async fn start_backup(
     state.ready()?;
     let token = state.ops.start(&op_id);
     let rep = Reporter::new(&app, &op_id);
-    let r = backup::run_backup(&udid, &state.backup_root(), &rep, &token).await;
+    let r = backup::run_backup(&udid, &state.root_for(&udid), &rep, &token).await;
     state.ops.finish(&op_id);
     r
 }
@@ -443,18 +610,58 @@ async fn set_backup_encryption(
     udid: String,
     old_password: Option<String>,
     new_password: Option<String>,
+    remember: bool,
     op_id: String,
-) -> R<()> {
+) -> R<String> {
     state.ready()?;
     let rep = Reporter::new(&app, &op_id);
+    // An empty old password means "use the saved one", if there is one.
+    let old = old_password
+        .filter(|p| !p.is_empty())
+        .or_else(|| secrets::get(&udid));
+    let turning_on = old.is_none();
     backup::set_encryption(
         &udid,
-        &state.backup_root(),
-        old_password,
-        new_password,
+        &state.root_for(&udid),
+        old,
+        new_password.clone(),
         &rep,
     )
-    .await
+    .await?;
+    let mut msg = match (turning_on, &new_password) {
+        (true, _) => "Backup encryption is on.".to_string(),
+        (false, Some(_)) => "The backup password is changed. Later backups use the new password; earlier ones keep the password they were made with.".to_string(),
+        (false, None) => "Backup encryption is off.".to_string(),
+    };
+    // The saved password must match the device's current one, or be gone.
+    let saved = match &new_password {
+        Some(p) if remember => secrets::save(&udid, p).map(|_| true),
+        _ => secrets::forget(&udid).map(|_| false),
+    };
+    match saved {
+        Ok(true) => msg.push_str(&format!(
+            " The password is saved in {}.",
+            secrets::store_name()
+        )),
+        Ok(false) => {}
+        Err(e) => msg.push_str(&format!(" {e}")),
+    }
+    Ok(msg)
+}
+
+#[tauri::command]
+fn saved_password(udid: String) -> bool {
+    secrets::get(&udid).is_some()
+}
+
+#[tauri::command]
+fn forget_password(udid: String) -> R<()> {
+    secrets::forget(&udid)
+}
+
+#[tauri::command]
+fn password_store_name() -> String {
+    secrets::store_name().into()
 }
 
 #[tauri::command]
@@ -470,10 +677,18 @@ async fn restore_backup(
     let token = state.ops.start(&op_id);
     let rep = Reporter::new(&app, &op_id);
     let work = state.data.join("RestoreTemp");
+    let roots = state.backup_roots();
+    // With no password typed, use the one saved for the device the backup came from.
+    let password = match password.filter(|p| !p.is_empty()) {
+        Some(p) => Some(p),
+        None => backup::known(Path::new(&path), &roots)
+            .ok()
+            .and_then(|b| secrets::get(&b.udid)),
+    };
     let r = backup::restore(
         &udid,
         Path::new(&path),
-        &state.backup_root(),
+        &roots,
         &work,
         password,
         &rep,
@@ -486,8 +701,8 @@ async fn restore_backup(
 
 #[tauri::command]
 async fn delete_backup(state: State<'_, AppState>, path: String) -> R<()> {
-    let root = state.backup_root();
-    tokio::task::spawn_blocking(move || backup::delete(Path::new(&path), &root))
+    let roots = state.backup_roots();
+    tokio::task::spawn_blocking(move || backup::delete(Path::new(&path), &roots))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -500,12 +715,32 @@ async fn backup_open(
     state: State<'_, AppState>,
     path: String,
     password: Option<String>,
+    remember: bool,
 ) -> R<backupread::OpenInfo> {
-    let root = state.backup_root();
+    let roots = state.backup_roots();
     let p = PathBuf::from(&path);
     let session = tokio::task::spawn_blocking(move || {
-        backup::check_known(&p, &root)?;
-        backupread::Session::open(&p, password.as_deref())
+        let entry = backup::known(&p, &roots)?;
+        let typed = password.filter(|p| !p.is_empty());
+        if typed.is_none()
+            && entry.encrypted == Some(true)
+            && let Some(saved) = secrets::get(&entry.udid)
+        {
+            return match backupread::Session::open(&p, Some(&saved)) {
+                Err(e) if e == backupread::WRONG_PASSWORD => Err(format!(
+                    "{} The password saved in {} did not work.",
+                    backupread::PASSWORD_NEEDED,
+                    secrets::store_name()
+                )),
+                other => other,
+            };
+        }
+        let s = backupread::Session::open(&p, typed.as_deref())?;
+        if remember && let Some(pw) = &typed {
+            // Unlocking worked, so the password is right. Failing to save it is not fatal.
+            let _ = secrets::save(&entry.udid, pw);
+        }
+        Ok(s)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -776,6 +1011,11 @@ async fn export_crash_reports(
 }
 
 #[tauri::command]
+async fn export_pair_record(udid: String, path: String) -> R<()> {
+    device::export_pair_record(&udid, Path::new(&path)).await
+}
+
+#[tauri::command]
 async fn export_ioregistry(udid: String, path: String) -> R<()> {
     let xml = device::ioregistry_xml(&udid).await?;
     std::fs::write(&path, xml).map_err(|e| format!("Could not save the file: {e}"))
@@ -862,6 +1102,16 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info,
             set_backup_folder,
+            device_backup_folder,
+            set_device_backup_folder,
+            saved_password,
+            forget_password,
+            password_store_name,
+            backup_export_copy,
+            photo_albums,
+            heic_support,
+            export_photos,
+            export_pair_record,
             cancel_op,
             write_text_file,
             list_devices,

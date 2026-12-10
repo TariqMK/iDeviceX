@@ -364,22 +364,25 @@ fn subdirs(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(v)
 }
 
-pub fn list(root: &Path) -> BackupList {
+/// Lists the backups in every iDeviceX backup folder (`roots`) and in Apple's backup folders.
+pub fn list(roots: &[PathBuf]) -> BackupList {
     let mut out = BackupList::default();
-    for d in subdirs(root).unwrap_or_default() {
-        if d.file_name().is_some_and(|n| n == SNAPSHOTS) {
-            continue;
-        }
-        if let Some(e) = entry_for(&d, "current") {
-            out.backups.push(e);
-        }
-    }
-    for dev in subdirs(&root.join(SNAPSHOTS)).unwrap_or_default() {
-        for v in subdirs(&dev).unwrap_or_default() {
-            if let Some(mut e) = entry_for(&v, "version") {
-                // Versions are named by the time they were saved.
-                e.complete = true;
+    for root in roots {
+        for d in subdirs(root).unwrap_or_default() {
+            if d.file_name().is_some_and(|n| n == SNAPSHOTS) {
+                continue;
+            }
+            if let Some(e) = entry_for(&d, "current") {
                 out.backups.push(e);
+            }
+        }
+        for dev in subdirs(&root.join(SNAPSHOTS)).unwrap_or_default() {
+            for v in subdirs(&dev).unwrap_or_default() {
+                if let Some(mut e) = entry_for(&v, "version") {
+                    // Versions are named by the time they were saved.
+                    e.complete = true;
+                    out.backups.push(e);
+                }
             }
         }
     }
@@ -417,21 +420,22 @@ pub fn folder_size(dir: &Path) -> u64 {
 }
 
 /// Only folders that `list` shows may be restored, revealed or deleted.
-pub fn check_known(path: &Path, root: &Path) -> Result<(), String> {
-    let known = list(root)
+pub fn check_known(path: &Path, roots: &[PathBuf]) -> Result<(), String> {
+    known(path, roots).map(|_| ())
+}
+
+/// The listed backup at `path`, if `list` shows it.
+pub fn known(path: &Path, roots: &[PathBuf]) -> Result<BackupEntry, String> {
+    list(roots)
         .backups
-        .iter()
-        .any(|b| Path::new(&b.path) == path);
-    if known {
-        Ok(())
-    } else {
-        Err("This backup is no longer in the list. Refresh and try again.".into())
-    }
+        .into_iter()
+        .find(|b| Path::new(&b.path) == path)
+        .ok_or_else(|| "This backup is no longer in the list. Refresh and try again.".into())
 }
 
 /// Moves a backup or version to the Trash or Recycle Bin.
-pub fn delete(path: &Path, root: &Path) -> Result<(), String> {
-    check_known(path, root)?;
+pub fn delete(path: &Path, roots: &[PathBuf]) -> Result<(), String> {
+    check_known(path, roots)?;
     trash::delete(path).map_err(|e| {
         format!(
             "Could not move the backup to the {}: {e}",
@@ -448,13 +452,13 @@ pub fn delete(path: &Path, root: &Path) -> Result<(), String> {
 pub async fn restore(
     udid: &str,
     backup: &Path,
-    root: &Path,
+    roots: &[PathBuf],
     work: &Path,
     password: Option<String>,
     rep: &Reporter,
     cancel: &CancellationToken,
 ) -> Result<String, String> {
-    check_known(backup, root)?;
+    check_known(backup, roots)?;
     let entry = entry_for(backup, "x").ok_or("This folder is not a backup.")?;
     let source_id = entry.udid.clone();
     let tmp = work.join(uuid::Uuid::new_v4().to_string());
@@ -487,6 +491,162 @@ pub async fn restore(
     // The working copy holds only links and copies made for this restore.
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+// ---------- Export ----------
+
+/// Regular files under `dir` (relative paths and sizes), sorted. Links and special files are skipped.
+fn files_under(dir: &Path) -> Result<Vec<(PathBuf, u64)>, String> {
+    let mut out = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let here = dir.join(&rel);
+        let rd = std::fs::read_dir(&here)
+            .map_err(|e| format!("Could not read {}: {e}", here.display()))?;
+        for e in rd.flatten() {
+            let Ok(t) = e.file_type() else { continue };
+            let r = rel.join(e.file_name());
+            if t.is_dir() {
+                stack.push(r);
+            } else if t.is_file() {
+                out.push((r, e.metadata().map(|m| m.len()).unwrap_or(0)));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn zip_time(path: &Path) -> zip::DateTime {
+    use chrono::{Datelike, Timelike};
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(chrono::DateTime::<chrono::Local>::from)
+        .and_then(|t| {
+            zip::DateTime::from_date_and_time(
+                t.year().clamp(1980, 2107) as u16,
+                t.month() as u8,
+                t.day() as u8,
+                t.hour() as u8,
+                t.minute() as u8,
+                t.second().min(59) as u8,
+            )
+            .ok()
+        })
+        .unwrap_or_default()
+}
+
+/// Copies `src` into `out` in chunks, reporting each chunk and stopping on Cancel.
+fn copy_stream(
+    src: &Path,
+    out: &mut dyn Write,
+    cancel: &CancellationToken,
+    step: &mut dyn FnMut(u64),
+) -> Result<(), String> {
+    let mut input =
+        std::fs::File::open(src).map_err(|e| format!("Could not read {}: {e}", src.display()))?;
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        let n = input
+            .read(&mut buf)
+            .map_err(|e| format!("Could not read {}: {e}", src.display()))?;
+        if n == 0 {
+            return Ok(());
+        }
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("Could not write the export: {e}"))?;
+        step(n as u64);
+    }
+}
+
+/// Copies a backup to `dest` as a new folder, or as a .zip file when `zip` is set. Inside is the
+/// backup folder itself, named by the device ID, so Finder, iTunes and iDeviceX can use it again.
+/// Nothing is overwritten, and a stopped export leaves nothing behind.
+/// Returns the new folder or file and the number of files.
+pub fn export(
+    entry: &BackupEntry,
+    dest: &Path,
+    zip: bool,
+    cancel: &CancellationToken,
+    progress: &dyn Fn(u64, u64, &str),
+) -> Result<(PathBuf, u64), String> {
+    let src = PathBuf::from(&entry.path);
+    progress(0, 0, "Counting files…");
+    let files = files_under(&src)?;
+    let total: u64 = files.iter().map(|f| f.1).sum();
+    let date = chrono::DateTime::from_timestamp_millis(entry.date)
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H.%M")
+                .to_string()
+        })
+        .unwrap_or_default();
+    let name = crate::backupread::safe_name(format!("{} backup {date}", entry.device_name).trim());
+    let inner = crate::backupread::safe_name(&entry.udid);
+    std::fs::create_dir_all(dest)
+        .map_err(|e| format!("Could not create {}: {e}", dest.display()))?;
+    let target = crate::files::unique_local(dest, &if zip { format!("{name}.zip") } else { name });
+    let part = PathBuf::from(format!("{}.idevicex-part", target.display()));
+    let mut done = 0u64;
+    let result = (|| -> Result<(), String> {
+        if zip {
+            use zip::write::SimpleFileOptions;
+            let f = std::fs::File::create(&part)
+                .map_err(|e| format!("Could not create {}: {e}", part.display()))?;
+            let mut z = zip::ZipWriter::new(std::io::BufWriter::new(f));
+            for (rel, size) in &files {
+                let rel_name = rel.to_string_lossy().replace('\\', "/");
+                progress(done, total, &rel_name);
+                let opts = SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored)
+                    .large_file(*size >= u32::MAX as u64)
+                    .last_modified_time(zip_time(&src.join(rel)));
+                z.start_file(format!("{inner}/{rel_name}"), opts)
+                    .map_err(|e| format!("Could not write the export: {e}"))?;
+                copy_stream(&src.join(rel), &mut z, cancel, &mut |n| {
+                    done += n;
+                })?;
+            }
+            let mut w = z
+                .finish()
+                .map_err(|e| format!("Could not finish the export: {e}"))?;
+            w.flush()
+                .map_err(|e| format!("Could not finish the export: {e}"))?;
+        } else {
+            for (rel, _) in &files {
+                let rel_name = rel.to_string_lossy().to_string();
+                progress(done, total, &rel_name);
+                let out_path = part.join(&inner).join(rel);
+                if let Some(p) = out_path.parent() {
+                    std::fs::create_dir_all(p)
+                        .map_err(|e| format!("Could not create {}: {e}", p.display()))?;
+                }
+                let mut out = std::fs::File::create(&out_path)
+                    .map_err(|e| format!("Could not write {}: {e}", out_path.display()))?;
+                copy_stream(&src.join(rel), &mut out, cancel, &mut |n| {
+                    done += n;
+                })?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        // Only the unfinished export, which this call created, is removed.
+        let _ = if zip {
+            std::fs::remove_file(&part)
+        } else {
+            std::fs::remove_dir_all(&part)
+        };
+        return Err(e);
+    }
+    std::fs::rename(&part, &target)
+        .map_err(|e| format!("Could not save {}: {e}", target.display()))?;
+    progress(total, total, "Done");
+    Ok((target, files.len() as u64))
 }
 
 #[cfg(test)]
@@ -554,7 +714,8 @@ mod tests {
             &|_| {},
         )
         .unwrap();
-        let l = list(root.path());
+        let roots = [root.path().to_path_buf()];
+        let l = list(&roots);
         let kinds: Vec<_> = l
             .backups
             .iter()
@@ -563,8 +724,88 @@ mod tests {
             .collect();
         assert!(kinds.contains(&"current"));
         assert!(kinds.contains(&"version"));
-        assert!(check_known(&cur, root.path()).is_ok());
-        assert!(check_known(&root.path().join("other"), root.path()).is_err());
+        assert!(check_known(&cur, &roots).is_ok());
+        assert!(check_known(&root.path().join("other"), &roots).is_err());
+    }
+
+    fn sample_backup(root: &Path) -> BackupEntry {
+        let cur = root.join("00008110-AAA");
+        std::fs::create_dir_all(cur.join("ab")).unwrap();
+        let mut d = Dictionary::new();
+        d.insert("Device Name".into(), Value::String("Sam's iPhone".into()));
+        d.insert(
+            "Target Identifier".into(),
+            Value::String("00008110-AAA".into()),
+        );
+        write_plist_atomic(&cur.join("Info.plist"), d).unwrap();
+        std::fs::write(cur.join("ab/abcdef"), vec![7u8; 3_000_000]).unwrap();
+        std::fs::write(cur.join("Manifest.db"), b"manifest").unwrap();
+        entry_for(&cur, "current").unwrap()
+    }
+
+    #[test]
+    fn exports_as_folder_and_zip() {
+        use std::io::Read;
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let e = sample_backup(src.path());
+        let never = CancellationToken::new();
+        let (folder, n) = export(&e, out.path(), false, &never, &|_, _, _| {}).unwrap();
+        assert_eq!(n, 3);
+        assert!(
+            folder
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("Sam's iPhone backup ")
+        );
+        assert_eq!(
+            std::fs::read(folder.join("00008110-AAA/ab/abcdef"))
+                .unwrap()
+                .len(),
+            3_000_000
+        );
+        assert!(
+            entry_for(&folder.join("00008110-AAA"), "x").is_some(),
+            "the copy is a usable backup"
+        );
+
+        let (zip_path, _) = export(&e, out.path(), true, &never, &|_, _, _| {}).unwrap();
+        assert_eq!(zip_path.extension().unwrap(), "zip");
+        let mut z = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+        let mut buf = Vec::new();
+        z.by_name("00008110-AAA/Manifest.db")
+            .unwrap()
+            .read_to_end(&mut buf)
+            .unwrap();
+        assert_eq!(buf, b"manifest");
+        assert_eq!(z.len(), 3);
+
+        // A second export gets a new name; nothing is overwritten.
+        let (again, _) = export(&e, out.path(), true, &never, &|_, _, _| {}).unwrap();
+        assert_ne!(again, zip_path);
+        // The backup itself is unchanged.
+        assert_eq!(
+            std::fs::read(src.path().join("00008110-AAA/Manifest.db")).unwrap(),
+            b"manifest"
+        );
+    }
+
+    #[test]
+    fn cancelled_export_leaves_nothing() {
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let e = sample_backup(src.path());
+        let stop = CancellationToken::new();
+        stop.cancel();
+        for zip in [false, true] {
+            assert!(
+                export(&e, out.path(), zip, &stop, &|_, _, _| {})
+                    .unwrap_err()
+                    .starts_with("Cancelled")
+            );
+        }
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
     }
 
     #[test]

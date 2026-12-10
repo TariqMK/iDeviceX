@@ -3,7 +3,7 @@
   import { onDestroy } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { open, save } from "@tauri-apps/plugin-dialog";
-  import { Bug, Cpu, Pause, Play, Power, RotateCw, Save, Trash2, Unlink } from "@lucide/svelte";
+  import { Bug, Cpu, FileKey, Pause, Play, Power, RotateCw, Save, Trash2, Unlink } from "@lucide/svelte";
   import { api, errText, type DeviceSummary } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
@@ -53,6 +53,21 @@
     await ui.run("Export I/O Registry", async () => {
       await api.exportIoRegistry(device.udid, path);
       return "I/O Registry saved.";
+    }, false);
+  }
+
+  async function pairRecord() {
+    const ok = await ui.confirm({
+      title: "Export the pairing record?",
+      body: "This file holds the keys that let this computer talk to the device. Anyone who has it can read data from the device while it is unlocked, from any computer. Keep it somewhere safe and do not share it.",
+      confirm: "Choose where to save",
+    });
+    if (!ok) return;
+    const path = await save({ defaultPath: `${device.name} pairing record.plist`, filters: [{ name: "Property list", extensions: ["plist"] }] });
+    if (!path) return;
+    await ui.run("Export pairing record", async () => {
+      await api.exportPairRecord(device.udid, path);
+      return "Pairing record saved.";
     }, false);
   }
 
@@ -122,6 +137,7 @@
     <button class="btn wide" onclick={() => power("shutdown")}><Power size={16} strokeWidth={1.5} />Shut down</button>
 
     <h2 class="section-title gap">Pairing</h2>
+    <button class="btn wide" onclick={pairRecord}><FileKey size={16} strokeWidth={1.5} />Export pairing record</button>
     <button class="btn wide danger" onclick={unpair}><Unlink size={16} strokeWidth={1.5} />Unpair device</button>
   </aside>
 </div>

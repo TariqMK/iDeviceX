@@ -581,24 +581,15 @@ impl Session {
         if let Some(c) = self.dbs.lock().unwrap().get(&key) {
             return Ok(c.clone());
         }
-        let mut data = self.read_file(domain, path)?;
-        if !data.starts_with(b"SQLite format 3\0") {
-            return Err(format!("{path} in the backup is not a readable database."));
-        }
+        let data = self.read_file(domain, path)?;
         // Recent changes may still be in the write-ahead log beside the database.
         let wal = format!("{path}-wal");
-        if self.has_file(domain, &wal)
-            && let Ok(w) = self.read_file(domain, &wal)
-        {
-            apply_wal(&mut data, &w);
-        }
-        // Mark it as a plain (rollback journal) database so SQLite reads it from memory as is.
-        data[18] = 1;
-        data[19] = 1;
-        let mut c = Connection::open_in_memory().map_err(|e| e.to_string())?;
-        let len = data.len();
-        c.deserialize_read_exact(MAIN_DB, &data[..], len, true)
-            .map_err(|e| format!("Could not open {path}: {e}"))?;
+        let wal = if self.has_file(domain, &wal) {
+            self.read_file(domain, &wal).ok()
+        } else {
+            None
+        };
+        let c = db_from_bytes(data, wal.as_deref(), path)?;
         let c = Arc::new(Mutex::new(c));
         self.dbs.lock().unwrap().insert(key, c.clone());
         Ok(c)
@@ -778,6 +769,28 @@ impl Session {
         }
         out.flush().map_err(write_err)
     }
+}
+
+/// Opens an SQLite database held in memory, read-only, after applying its write-ahead log if given.
+pub fn db_from_bytes(
+    mut data: Vec<u8>,
+    wal: Option<&[u8]>,
+    name: &str,
+) -> Result<Connection, String> {
+    if data.len() < 100 || !data.starts_with(b"SQLite format 3\0") {
+        return Err(format!("{name} is not a readable database."));
+    }
+    if let Some(w) = wal {
+        apply_wal(&mut data, w);
+    }
+    // Mark it as a plain (rollback journal) database so SQLite reads it from memory as is.
+    data[18] = 1;
+    data[19] = 1;
+    let mut c = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    let len = data.len();
+    c.deserialize_read_exact(MAIN_DB, &data[..], len, true)
+        .map_err(|e| format!("Could not open {name}: {e}"))?;
+    Ok(c)
 }
 
 /// Applies the committed frames of an SQLite write-ahead log to a database image, in memory.

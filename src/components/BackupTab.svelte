@@ -1,8 +1,10 @@
-<!-- Backup for one device: back up now, encryption, and the saved versions with Restore. -->
+<!-- Backup for one device: back up now, where backups go, encryption and its password, and the saved versions with Restore. -->
 <script lang="ts">
   import { onMount } from "svelte";
-  import { HardDriveDownload, Lock, LockOpen } from "@lucide/svelte";
-  import { api, type BackupEntry, type DeviceSummary } from "../lib/api";
+  import { open } from "@tauri-apps/plugin-dialog";
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { FolderInput, FolderSearch, HardDriveDownload, KeyRound, Lock, LockOpen } from "@lucide/svelte";
+  import { api, errText, fileManager, type BackupEntry, type DeviceSummary } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
   import BackupTable from "./BackupTable.svelte";
 
@@ -10,8 +12,15 @@
   let backups = $state<BackupEntry[]>([]);
   let encrypted = $state<boolean | null>(null);
   let busy = $state(false);
+  let saved = $state(false);
+  let store = $state("password store");
+  let folder = $state<{ path: string; custom: boolean } | null>(null);
+
+  const remember = () => ({ key: "remember", label: `Remember the password in ${store}`, type: "checkbox" as const });
 
   async function load() {
+    api.savedPassword(device.udid).then((v) => (saved = v)).catch(() => (saved = false));
+    api.deviceBackupFolder(device.udid).then((f) => (folder = f)).catch(() => {});
     try {
       const l = await api.listBackups();
       backups = l.backups.filter((b) => b.udid.toLowerCase() === device.udid.toLowerCase());
@@ -32,15 +41,12 @@
     if (encrypted) {
       const v = await ui.ask({
         title: "Turn off backup encryption",
-        body: "Enter the backup password. The device may also ask for its passcode. Later backups will not include saved passwords, Health data or call history.",
+        body: `Enter the backup password${saved ? `, or leave it empty to use the one saved in ${store}` : ""}. The device may also ask for its passcode. Later backups will not include saved passwords, Health data or call history.`,
         fields: [{ key: "pw", label: "Backup password", type: "password" }],
         confirm: "Turn off",
       });
       if (!v) return;
-      await ui.run("Turn off backup encryption", async (id) => {
-        await api.setEncryption(device.udid, v.pw, null, id);
-        return "Backup encryption is off.";
-      }, false);
+      await ui.run("Turn off backup encryption", (id) => api.setEncryption(device.udid, v.pw || null, null, false, id), false);
     } else {
       const v = await ui.ask({
         title: "Turn on backup encryption",
@@ -48,19 +54,68 @@
         fields: [
           { key: "pw", label: "New password", type: "password" },
           { key: "pw2", label: "Repeat password", type: "password" },
+          remember(),
         ],
         confirm: "Turn on",
       });
       if (!v) return;
       if (!v.pw || v.pw !== v.pw2) return ui.tell("Passwords do not match", "Enter the same password in both fields.");
-      await ui.run("Turn on backup encryption", async (id) => {
-        await api.setEncryption(device.udid, null, v.pw, id);
-        return "Backup encryption is on.";
-      }, false);
+      await ui.run("Turn on backup encryption", (id) => api.setEncryption(device.udid, null, v.pw, v.remember === "1", id), false);
     }
     load();
   }
 
+  async function changePassword() {
+    const v = await ui.ask({
+      title: "Change the backup password",
+      body: `The device may ask for its passcode. Later backups use the new password. Backups already made keep the password they were made with.${saved ? ` Leave the current password empty to use the one saved in ${store}.` : ""}`,
+      fields: [
+        { key: "old", label: "Current password", type: "password" },
+        { key: "pw", label: "New password", type: "password" },
+        { key: "pw2", label: "Repeat new password", type: "password" },
+        { ...remember(), value: saved ? "1" : "" },
+      ],
+      confirm: "Change",
+    });
+    if (!v) return;
+    if (!v.pw || v.pw !== v.pw2) return ui.tell("Passwords do not match", "Enter the same new password in both fields.");
+    await ui.run("Change backup password", (id) => api.setEncryption(device.udid, v.old || null, v.pw, v.remember === "1", id), false);
+    load();
+  }
+
+  async function forget() {
+    const yes = await ui.confirm({
+      title: "Forget the saved password?",
+      body: `The backup password for ${device.name} is removed from ${store}. Backups are not changed. You will need to type the password to open or restore them.`,
+      confirm: "Forget",
+    });
+    if (!yes) return;
+    try {
+      await api.forgetPassword(device.udid);
+    } catch (e) {
+      ui.tell("Could not forget the password", errText(e));
+    }
+    load();
+  }
+
+  async function chooseFolder() {
+    const dir = await open({ directory: true, title: `Choose where to save backups of ${device.name}` });
+    if (!dir || Array.isArray(dir)) return;
+    setFolder(dir);
+  }
+
+  async function setFolder(dir: string) {
+    try {
+      folder = await api.setDeviceBackupFolder(device.udid, dir);
+      load();
+    } catch (e) {
+      ui.tell("Could not use this folder", errText(e));
+    }
+  }
+
+  onMount(() => {
+    api.passwordStoreName().then((n) => (store = n)).catch(() => {});
+  });
   onMount(load);
 </script>
 
@@ -71,15 +126,34 @@
       Saves a full backup on this computer. Each backup is kept as a version. Versions share unchanged files, so they use little extra space.
     </p>
     <button class="btn primary" onclick={backUp} disabled={busy}><HardDriveDownload size={16} strokeWidth={1.5} />Back up now</button>
+    {#if folder}
+      <div class="where">
+        <span class="t-muted">Saved in {folder.custom ? "this device's own folder" : "the main backup folder"}</span>
+        <span class="mono path">{folder.path}</span>
+        <div class="row">
+          <button class="btn quiet" onclick={chooseFolder}><FolderInput size={16} strokeWidth={1.5} />Change…</button>
+          <button class="btn quiet" onclick={() => revealItemInDir(folder!.path)}><FolderSearch size={16} strokeWidth={1.5} />Show in {fileManager}</button>
+          {#if folder.custom}<button class="btn quiet" onclick={() => setFolder("")}>Use main folder</button>{/if}
+        </div>
+      </div>
+    {/if}
   </section>
   <section class="card enc">
     <h2 class="section-title">Encryption</h2>
     <p class="t-2">
       {#if encrypted == null}Checking…{:else if encrypted}On. Backups are protected with a password and include saved passwords and Health data.{:else}Off. Turn it on to include saved passwords, Health data and call history.{/if}
     </p>
-    <button class="btn" onclick={toggleEncryption} disabled={encrypted == null}>
-      {#if encrypted}<LockOpen size={16} strokeWidth={1.5} />Turn off{:else}<Lock size={16} strokeWidth={1.5} />Turn on{/if}
-    </button>
+    <div class="row">
+      {#if encrypted}
+        <button class="btn" onclick={changePassword}><KeyRound size={16} strokeWidth={1.5} />Change password</button>
+      {/if}
+      <button class="btn" onclick={toggleEncryption} disabled={encrypted == null}>
+        {#if encrypted}<LockOpen size={16} strokeWidth={1.5} />Turn off{:else}<Lock size={16} strokeWidth={1.5} />Turn on{/if}
+      </button>
+    </div>
+    {#if saved}
+      <p class="t-muted saved">Password saved in {store}. <button class="link" onclick={forget}>Forget it</button></p>
+    {/if}
   </section>
 </div>
 
@@ -104,6 +178,35 @@
   .now .section-title,
   .enc .section-title {
     margin: 0;
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .where {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 8px;
+    font-size: 12px;
+    max-width: 100%;
+  }
+  .path {
+    overflow-wrap: anywhere;
+    color: var(--text-2);
+  }
+  .saved {
+    font-size: 12px;
+  }
+  .link {
+    border: none;
+    background: none;
+    padding: 0;
+    color: var(--accent);
+    cursor: pointer;
+    font: inherit;
+    text-decoration: underline;
   }
   .list-title {
     margin-bottom: 8px;
