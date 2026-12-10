@@ -13,6 +13,8 @@
   let { device, onChanged }: { device: DeviceSummary; onChanged: () => void } = $props();
   const tabs = ["Overview", "Files", "Photos", "Apps", "Backup", "Tools"] as const;
   let tab = $state<(typeof tabs)[number]>("Overview");
+  // Where the Files tab opens: Media, or an app's folder when opened from the Apps tab.
+  let filesScope = $state("media");
 
   async function pair() {
     const r = await ui.run(`Pair ${device.name}`, async (id) => {
@@ -50,18 +52,18 @@
   {:else}
     <div class="tabs" role="tablist">
       {#each tabs as t}
-        <button role="tab" class="tab" aria-selected={tab === t} class:on={tab === t} onclick={() => (tab = t)}>{t}</button>
+        <button role="tab" class="tab" aria-selected={tab === t} class:on={tab === t} onclick={() => { tab = t; filesScope = "media"; }}>{t}</button>
       {/each}
     </div>
     <div class="tab-body">
       {#if tab === "Overview"}
         <Overview udid={device.udid} {onChanged} />
       {:else if tab === "Files"}
-        <Files udid={device.udid} />
+        <Files udid={device.udid} initialScope={filesScope} />
       {:else if tab === "Photos"}
         <Photos udid={device.udid} />
       {:else if tab === "Apps"}
-        <Apps udid={device.udid} onOpenFiles={() => (tab = "Files")} />
+        <Apps udid={device.udid} onOpenFiles={(id) => { filesScope = `app:${id}`; tab = "Files"; }} />
       {:else if tab === "Backup"}
         <BackupTab {device} />
       {:else}

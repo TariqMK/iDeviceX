@@ -6,7 +6,7 @@
   import { api, bytes, errText, type App } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
-  let { udid, onOpenFiles }: { udid: string; onOpenFiles: () => void } = $props();
+  let { udid, onOpenFiles }: { udid: string; onOpenFiles: (bundleId: string) => void } = $props();
   let apps = $state<App[]>([]);
   let icons = $state<Record<string, string | null>>({});
   let error = $state("");
@@ -100,7 +100,7 @@
             <td class="right mono t-2">{bytes(a.data_size)}</td>
             <td class="right actions">
               {#if a.file_sharing}
-                <button class="btn quiet" title="Shows this app's documents in Files" onclick={onOpenFiles}><FolderOpen size={16} strokeWidth={1.5} />Files</button>
+                <button class="btn quiet" title="Shows this app's documents in Files" onclick={() => onOpenFiles(a.bundle_id)}><FolderOpen size={16} strokeWidth={1.5} />Files</button>
               {/if}
               <button class="btn quiet" aria-label={`Remove ${a.name}`} title="Remove" onclick={() => uninstall(a)}><Trash2 size={16} strokeWidth={1.5} /></button>
             </td>

@@ -1,16 +1,17 @@
 <!-- File browser for the device's media area and app file-sharing folders, with copy, rename, delete and Undo. -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { ArrowUp, Download, File, Folder, FolderPlus, Pencil, RefreshCw, Trash2, Undo2, Upload } from "@lucide/svelte";
   import { api, bytes, errText, fileManager, when, type App, type Entry } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
-  let { udid }: { udid: string } = $props();
+  let { udid, initialScope = "media" }: { udid: string; initialScope?: string } = $props();
 
-  let scope = $state("media");
-  let path = $state("/");
+  let scope = $state(untrack(() => initialScope));
+  // An app shares only its Documents folder, so an app scope starts there.
+  let path = $state(untrack(() => (initialScope === "media" ? "/" : "/Documents")));
   let entries = $state<Entry[]>([]);
   let selected = $state<Set<string>>(new Set());
   let error = $state("");
