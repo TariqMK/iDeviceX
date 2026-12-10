@@ -28,6 +28,17 @@ type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// name and then creates a new file.
 pub struct SafeDelegate<'a> {
     pub rep: &'a Reporter,
+    /// The device's message for each file it could not send, in order.
+    pub file_errors: std::sync::Mutex<Vec<String>>,
+}
+
+impl<'a> SafeDelegate<'a> {
+    pub fn new(rep: &'a Reporter) -> Self {
+        Self {
+            rep,
+            file_errors: Default::default(),
+        }
+    }
 }
 
 fn unlink_if_file(path: &Path) {
@@ -75,6 +86,12 @@ impl BackupDelegate for SafeDelegate<'_> {
     }
     fn list_dir<'a>(&'a self, path: &'a Path) -> Fut<'a, Result<Vec<DirEntryInfo>, IdeviceError>> {
         FsBackupDelegate.list_dir(path)
+    }
+    fn on_file_error(&self, path: &str, _code: u8, message: &str) {
+        log::warn!("The device could not send {path}: {message}");
+        if let Ok(mut v) = self.file_errors.lock() {
+            v.push(message.trim().to_string());
+        }
     }
     fn on_progress(&self, p: BackupProgress) {
         let pct = if p.overall_progress >= 0.0 {
@@ -134,18 +151,41 @@ fn write_plist_atomic(path: &Path, dict: Dictionary) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
+/// MBErrorDomain 104: the device could not read some of its own files during a backup.
+const ERR_UPLOAD_FILES: i64 = 104;
+
 fn check_result(res: Option<Dictionary>) -> Result<(), String> {
-    if let Some(d) = res {
-        let code = d
-            .get("ErrorCode")
-            .and_then(|v| v.as_signed_integer())
-            .unwrap_or(0);
-        if code != 0 {
-            let desc = s(&d, "ErrorDescription").unwrap_or_else(|| "Unknown error".into());
-            return Err(format!("The device reported an error ({code}): {desc}"));
-        }
+    check_backup_result(res, &[])
+}
+
+/// Like `check_result`, with the device's per-file messages from the backup, which explain error 104.
+fn check_backup_result(res: Option<Dictionary>, file_errors: &[String]) -> Result<(), String> {
+    let Some(d) = res else { return Ok(()) };
+    let code = d
+        .get("ErrorCode")
+        .and_then(|v| v.as_signed_integer())
+        .unwrap_or(0);
+    if code == 0 {
+        return Ok(());
     }
-    Ok(())
+    let desc = s(&d, "ErrorDescription").unwrap_or_else(|| "Unknown error".into());
+    if code == ERR_UPLOAD_FILES {
+        let what = match file_errors.len() {
+            0 => "some of its files".to_string(),
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        };
+        let mut msg = format!(
+            "The device could not send {what}, so it stopped the backup. \
+             Restart the device, check it has free space, and try again. \
+             Earlier versions of this backup are unchanged."
+        );
+        if !file_errors.is_empty() {
+            msg.push_str(" View Logs lists each file and the reason.");
+        }
+        return Err(format!("{msg} (Device error {code}: {desc})"));
+    }
+    Err(format!("The device reported an error ({code}): {desc}"))
 }
 
 /// Backs up a device into `root/<udid>`, then saves a hard-linked version in `root/Snapshots/<udid>/<time>`.
@@ -175,14 +215,18 @@ pub async fn run_backup(
         false,
         "Starting backup. If the device asks for its passcode, enter it there.",
     );
-    let delegate = SafeDelegate { rep };
+    let delegate = SafeDelegate::new(rep);
     let mut mb = MobileBackup2Client::connect(&p).await.map_err(friendly)?;
     let res = tokio::select! {
         r = mb.backup_from_path(root, Some(udid), None, &delegate) => r.map_err(friendly)?,
         _ = cancel.cancelled() => return Err(format!("{CANCELLED} Earlier versions of this backup are unchanged.")),
     };
     let _ = mb.disconnect().await;
-    check_result(res)?;
+    let file_errors = delegate.file_errors.lock().map(|v| v.clone()).unwrap_or_default();
+    if !file_errors.is_empty() {
+        log::warn!("The device could not send {} files in this backup", file_errors.len());
+    }
+    check_backup_result(res, &file_errors)?;
 
     let dir = root.join(udid);
     let mut info = Dictionary::new();
@@ -243,7 +287,7 @@ pub async fn set_encryption(
         false,
         "Waiting for the device. If it asks for its passcode, enter it there.",
     );
-    let delegate = SafeDelegate { rep };
+    let delegate = SafeDelegate::new(rep);
     let mut mb = MobileBackup2Client::connect(&p).await.map_err(friendly)?;
     mb.change_password_from_path(root, old.as_deref(), new.as_deref(), &delegate)
         .await
@@ -491,7 +535,7 @@ pub async fn restore_folder(
 ) -> Result<String, String> {
     let p = provider(udid).await?;
     rep.force(0, 1000, false, "Restoring. Keep the device connected. It restarts when the restore ends.");
-    let delegate = SafeDelegate { rep };
+    let delegate = SafeDelegate::new(rep);
     let mut mb = MobileBackup2Client::connect(&p).await.map_err(friendly)?;
     let mut opts = RestoreOptions::new().with_copy(false).with_reboot(true);
     if let Some(pw) = password.filter(|p| !p.is_empty()) {
@@ -830,5 +874,29 @@ mod tests {
         );
         assert!(check_result(Some(d)).unwrap_err().contains("Find My is on"));
         assert!(check_result(None).is_ok());
+    }
+
+    fn upload_error() -> Dictionary {
+        let mut d = Dictionary::new();
+        d.insert("ErrorCode".into(), Value::Integer(104.into()));
+        d.insert(
+            "ErrorDescription".into(),
+            Value::String("Multiple errors uploading files (MBErrorDomain/104)".into()),
+        );
+        d
+    }
+
+    #[test]
+    fn upload_errors_explain_the_cause() {
+        let errs = vec!["No such file or directory".to_string(), "Permission denied".into()];
+        let msg = check_backup_result(Some(upload_error()), &errs).unwrap_err();
+        assert!(msg.starts_with("The device could not send 2 files"), "{msg}");
+        assert!(msg.contains("Restart the device"), "{msg}");
+        assert!(msg.contains("View Logs"), "{msg}");
+        assert!(msg.contains("Device error 104"), "{msg}");
+
+        let msg = check_backup_result(Some(upload_error()), &[]).unwrap_err();
+        assert!(msg.starts_with("The device could not send some of its files"), "{msg}");
+        assert!(!msg.contains("View Logs"), "{msg}");
     }
 }
