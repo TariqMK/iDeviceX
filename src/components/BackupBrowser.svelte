@@ -1,12 +1,18 @@
-<!-- An open backup: its files, messages, WhatsApp chats and contacts, with copy and export. Unlocks encrypted backups with their password. -->
+<!-- An open backup: its files and data (messages, chats, contacts, calendars, notes, calls, voicemail, voice memos, Safari), with copy and export. Unlocks encrypted backups with their password. -->
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { ArrowLeft, Download, File, Folder, LoaderCircle, Lock } from "@lucide/svelte";
-  import { api, bytes, errText, when, type BackupEntry, type BEntry, type OpenedBackup } from "../lib/api";
+  import { ArrowLeft, Download, File, Folder, FolderDown, LoaderCircle, Lock } from "@lucide/svelte";
+  import { api, bytes, errText, when, type BackupContents, type BackupEntry, type BEntry, type OpenedBackup } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
   import BackupMessages from "./BackupMessages.svelte";
   import BackupContacts from "./BackupContacts.svelte";
+  import BackupCalendars from "./BackupCalendars.svelte";
+  import BackupNotes from "./BackupNotes.svelte";
+  import BackupCalls from "./BackupCalls.svelte";
+  import BackupRecordings from "./BackupRecordings.svelte";
+  import BackupSafari from "./BackupSafari.svelte";
+  import ExportAllPanel from "./ExportAllPanel.svelte";
 
   let { backup }: { backup: BackupEntry } = $props();
 
@@ -23,6 +29,22 @@
   let closed = false;
   let tabs = $state<string[]>(["Files"]);
   let tab = $state("Files");
+  let contents = $state<BackupContents | null>(null);
+  let exportAll = $state(false);
+
+  // Tab names, in order, for each kind of data a backup can hold.
+  const TABS: [keyof BackupContents, string][] = [
+    ["messages", "Messages"],
+    ["whatsapp", "WhatsApp"],
+    ["whatsapp_business", "WhatsApp Business"],
+    ["contacts", "Contacts"],
+    ["calendars", "Calendars"],
+    ["notes", "Notes"],
+    ["calls", "Calls"],
+    ["voicemail", "Voicemail"],
+    ["memos", "Voice Memos"],
+    ["safari", "Safari"],
+  ];
 
   const key = (e: BEntry) => `${e.domain}\u0000${e.path}`;
   let here = $derived(trail.at(-1) ?? { name: "", domain: "", path: "" });
@@ -61,7 +83,8 @@
         if (closed) return void api.backupClose(s.id);
         session = s;
         api.backupContents(s.id).then((c) => {
-          tabs = ["Files", ...(c.messages ? ["Messages"] : []), ...(c.whatsapp ? ["WhatsApp"] : []), ...(c.contacts ? ["Contacts"] : [])];
+          contents = c;
+          tabs = ["Files", ...TABS.filter(([k]) => c[k]).map(([, name]) => name)];
         });
         break;
       } catch (e) {
@@ -141,6 +164,10 @@
         {#if session?.encrypted}<span class="lock" title="Encrypted"><Lock size={14} strokeWidth={1.5} /></span>{/if}
       </p>
     </div>
+    {#if session && contents && tabs.length > 1}
+      <span class="spacer"></span>
+      <button class="btn" onclick={() => (exportAll = !exportAll)}><FolderDown size={16} strokeWidth={1.5} />Export everything…</button>
+    {/if}
   </header>
 
   {#if failed}
@@ -148,8 +175,11 @@
   {:else if !session}
     <p class="t-2 status"><LoaderCircle size={16} strokeWidth={1.5} class="spin" />{status}</p>
   {:else}
+    {#if exportAll && contents}
+      <ExportAllPanel id={session.id} {contents} onClose={() => (exportAll = false)} />
+    {/if}
     {#if tabs.length > 1}
-      <div class="tabs" role="tablist">
+      <div class="tabs data-tabs" role="tablist">
         {#each tabs as t}
           <button class="tab" class:on={tab === t} role="tab" aria-selected={tab === t} onclick={() => (tab = t)}>{t}</button>
         {/each}
@@ -159,8 +189,22 @@
       <BackupMessages id={session.id} />
     {:else if tab === "WhatsApp"}
       <BackupMessages id={session.id} source="whatsapp" />
+    {:else if tab === "WhatsApp Business"}
+      <BackupMessages id={session.id} source="whatsappbusiness" />
     {:else if tab === "Contacts"}
       <BackupContacts id={session.id} deviceName={session.device_name} />
+    {:else if tab === "Calendars"}
+      <BackupCalendars id={session.id} deviceName={session.device_name} />
+    {:else if tab === "Notes"}
+      <BackupNotes id={session.id} />
+    {:else if tab === "Calls"}
+      <BackupCalls id={session.id} deviceName={session.device_name} />
+    {:else if tab === "Voicemail"}
+      <BackupRecordings id={session.id} kind="voicemail" />
+    {:else if tab === "Voice Memos"}
+      <BackupRecordings id={session.id} kind="memos" />
+    {:else if tab === "Safari"}
+      <BackupSafari id={session.id} deviceName={session.device_name} />
     {:else}
     <div class="bar">
       <nav class="crumbs" aria-label="Folder">
@@ -213,6 +257,13 @@
     display: flex;
     align-items: center;
     gap: 4px;
+  }
+  /* Up to eleven tabs: on narrow windows they wrap to a second row, so none is hidden. */
+  .data-tabs {
+    flex-wrap: wrap;
+  }
+  .data-tabs :global(.tab) {
+    white-space: nowrap;
   }
   .lock {
     display: inline-flex;

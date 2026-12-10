@@ -1,6 +1,6 @@
 // Reads WhatsApp chats (ChatStorage.sqlite) from an open backup as Messages conversations,
 // so the Messages viewer and its HTML and CSV export work for them too.
-// WhatsApp Business is read when the backup has no WhatsApp.
+// WhatsApp and WhatsApp Business are read separately; a backup can hold both.
 
 use rusqlite::Connection;
 use std::collections::HashMap;
@@ -29,17 +29,20 @@ const GIF: i64 = 11;
 const DELETED: i64 = 14;
 const STICKER: i64 = 15;
 
-/// The WhatsApp domain this backup holds, if any.
-fn domain(s: &Session) -> Option<&'static str> {
-    DOMAINS.into_iter().find(|d| s.has_file(d, CHAT_DB))
+/// The app group of WhatsApp, or of WhatsApp Business.
+fn domain(business: bool) -> &'static str {
+    DOMAINS[business as usize]
 }
 
-pub fn has_whatsapp(s: &Session) -> bool {
-    domain(s).is_some()
+pub fn has_whatsapp(s: &Session, business: bool) -> bool {
+    s.has_file(domain(business), CHAT_DB)
 }
 
-fn open(s: &Session) -> Result<(&'static str, crate::backupread::SharedDb), String> {
-    let d = domain(s).ok_or("This backup has no WhatsApp chats.")?;
+fn open(s: &Session, business: bool) -> Result<(&'static str, crate::backupread::SharedDb), String> {
+    let d = domain(business);
+    if !s.has_file(d, CHAT_DB) {
+        return Err("This backup has no WhatsApp chats.".into());
+    }
     Ok((d, s.open_db(d, CHAT_DB)?))
 }
 
@@ -86,8 +89,8 @@ fn person(jid: &str, contact_name: Option<String>, book: &HashMap<String, String
     push.get(jid).map(|n| format!("~{n}")).unwrap_or(number)
 }
 
-pub fn conversations(s: &Session, book: &HashMap<String, String>) -> Result<Vec<Conversation>, String> {
-    let (_, db) = open(s)?;
+pub fn conversations(s: &Session, business: bool, book: &HashMap<String, String>) -> Result<Vec<Conversation>, String> {
+    let (_, db) = open(s, business)?;
     let db = db.lock().unwrap();
     let e = |e: rusqlite::Error| format!("Could not read WhatsApp chats: {e}");
     let push = push_names(&db);
@@ -145,7 +148,7 @@ pub fn conversations(s: &Session, book: &HashMap<String, String>) -> Result<Vec<
         } else {
             vec![jid_number(&jid)]
         };
-        let last_text = messages(s, id, book)?
+        let last_text = messages(s, business, id, book)?
             .last()
             .map(|m| m.text.clone())
             .unwrap_or_default();
@@ -206,8 +209,8 @@ fn media_path(s: &Session, domain: &str, local: &str) -> String {
         .unwrap_or_else(|| candidates[1].clone())
 }
 
-pub fn messages(s: &Session, chat: i64, book: &HashMap<String, String>) -> Result<Vec<Message>, String> {
-    let (domain, db) = open(s)?;
+pub fn messages(s: &Session, business: bool, chat: i64, book: &HashMap<String, String>) -> Result<Vec<Message>, String> {
+    let (domain, db) = open(s, business)?;
     let db = db.lock().unwrap();
     let e = |e: rusqlite::Error| format!("Could not read WhatsApp messages: {e}");
     let push = push_names(&db);
@@ -400,9 +403,10 @@ pub(crate) mod tests {
     #[test]
     fn reads_whatsapp_chats() {
         let (_d, s) = session(Some("pw"));
-        assert!(has_whatsapp(&s));
+        assert!(has_whatsapp(&s, false));
+        assert!(!has_whatsapp(&s, true));
         let book = crate::backupdata::name_book(&s);
-        let convs = conversations(&s, &book).unwrap();
+        let convs = conversations(&s, false, &book).unwrap();
         let titles: Vec<&str> = convs.iter().map(|c| c.title.as_str()).collect();
         // Status updates are left out. The number matches a contact in the backup.
         assert_eq!(titles, ["Book club", "Priya Shah"]);
@@ -410,11 +414,11 @@ pub(crate) mod tests {
         assert_eq!(convs[0].count, 3, "group events are not counted");
         assert_eq!(convs[0].last_text, "See you");
 
-        let group = messages(&s, convs[0].id, &book).unwrap();
+        let group = messages(&s, false, convs[0].id, &book).unwrap();
         let who: Vec<&str> = group.iter().map(|m| m.sender.as_str()).collect();
         assert_eq!(who, ["~Sam", "+15550100", "Me"]);
 
-        let chat = messages(&s, convs[1].id, &book).unwrap();
+        let chat = messages(&s, false, convs[1].id, &book).unwrap();
         assert_eq!(chat.len(), 4);
         assert_eq!(chat[0].sender, "Priya Shah");
         assert_eq!(chat[0].date, (818_400_000_500 + APPLE_EPOCH * 1000));
@@ -428,9 +432,9 @@ pub(crate) mod tests {
     #[test]
     fn exports_whatsapp_chats() {
         let (_d, s) = session(None);
-        let convs = conversations(&s, &crate::backupdata::name_book(&s)).unwrap();
+        let convs = conversations(&s, false, &crate::backupdata::name_book(&s)).unwrap();
         let out = tempfile::tempdir().unwrap();
-        let opt = ExportOptions { html: true, csv: true, attachments: true };
+        let opt = ExportOptions { html: true, csv: true, pdf: false, attachments: true, range: crate::records::Range::all() };
         let ids: Vec<i64> = convs.iter().map(|c| c.id).collect();
         let (n, msgs, saved, missing, root) =
             export_messages(&s, Source::Whatsapp, &ids, out.path(), &opt, &CancellationToken::new(), &|_, _, _| {})

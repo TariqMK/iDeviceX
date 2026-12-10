@@ -117,7 +117,17 @@ const target =
     .find((l) => l.startsWith("host:"))
     .slice(5)
     .trim();
-const packages = [...rustPackages(target), ...jsPackages()];
+/** Fonts built into the app (src-tauri/fonts) for PDF export, with the licence file kept beside them. */
+function fonts() {
+  const dir = join(root, "src-tauri", "fonts");
+  const file = (name) => [{ name, text: readFileSync(join(dir, name), "utf8").replace(/\r\n/g, "\n").trim() }];
+  return [
+    { name: "Noto Sans (font)", version: "2.x", licence: "OFL-1.1", url: "https://github.com/notofonts/latin-greek-cyrillic", files: file("OFL.txt") },
+    { name: "Noto Sans Arabic (font)", version: "2.x", licence: "OFL-1.1", url: "https://github.com/notofonts/arabic", files: file("OFL-Arabic.txt") },
+  ];
+}
+
+const packages = [...rustPackages(target), ...jsPackages(), ...fonts()];
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, render(packages));
 console.log(`Wrote ${out}: ${packages.length} packages for ${target}`);

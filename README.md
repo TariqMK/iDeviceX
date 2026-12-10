@@ -31,7 +31,7 @@ Each backup is kept as its own version, so you can go back to last week's copy a
 
 Open a backup, including ones made by Finder, iTunes or Apple Devices, and browse the files inside. Encrypted backups open with their password. Copy out just the files you need; the backup itself never changes.
 
-Read your messages, WhatsApp chats and contacts straight from a backup. Save conversations as a web page or spreadsheet with their photos and attachments, and save contacts as a vCard or spreadsheet.
+Read your messages, WhatsApp chats, contacts, calendars, notes, call history, voicemail, voice memos and Safari history straight from a backup. Save conversations and notes as a web page, PDF or spreadsheet, contacts as a vCard, calendars as an iCal file, and voicemail and voice memos as audio files. Export everything at once, for all dates or a date range.
 
 ### Your files, both ways
 
@@ -153,23 +153,55 @@ To change the password, select **Change password**. Backups already made keep th
 4. Double-click folders to look inside. App folders are under **Apps**.
 5. Select the files or folders you want, then select **Copy to computer** and choose a folder.
 
-Backups from iOS 10.2 and later can be opened.
+Backups from iOS 5 and later can be opened.
 
-### Save messages, WhatsApp chats and contacts
+### Save messages, notes and other data
 
 > [!NOTE]
-> iOS does not let a computer read messages or chats from a connected device. They come from a backup. Back up the device first.
+> iOS does not let a computer read messages, notes or other app data from a connected device. They come from a backup. Back up the device first.
 
-1. Open a backup, then select **Messages**, **WhatsApp** or **Contacts**. These tabs appear when the backup holds them.
-2. For messages or WhatsApp chats, select a conversation to read it. Select **Export conversation** or **Export all**, tick **Web page (HTML)**, **Spreadsheet (CSV)** and **Include attachments** as you like, then select **Choose folder…**.
-3. For contacts, select **Export vCard** or **Export CSV** and choose where to save the file.
+Open a backup. A tab appears for each kind of data the backup holds: **Messages**, **WhatsApp**, **WhatsApp Business**, **Contacts**, **Calendars**, **Notes**, **Calls**, **Voicemail**, **Voice Memos** and **Safari**.
 
-Each export goes into a new folder ("Messages - <device>" or "WhatsApp - <device>"), with one folder per conversation. Nothing is overwritten.
+To save messages or WhatsApp chats:
+
+1. Select a conversation to read it.
+2. Select **Export conversation** or **Export all**.
+3. Tick **Web page (HTML)**, **PDF**, **Spreadsheet (CSV)** and **Include attachments** as you like.
+4. Select **Choose folder…**.
+
+To save notes:
+
+1. Select a note to read it. Use the folder menu and **Search** to find notes.
+2. Select **Export note**, or **Export all** (**Export these** when a folder or search is chosen).
+3. Tick **Text**, **Web page (HTML)** and **PDF** as you like, then select **Choose folder…**.
+
+To save other data:
+
+- **Contacts**: select **Export vCard** or **Export CSV**.
+- **Calendars**: choose a calendar or **All calendars**, then select **Export iCal** or **Export CSV**. Repeating events keep their repeat rule in iCal.
+- **Calls**: select **Export CSV**.
+- **Voicemail** and **Voice Memos**: select **Export all**, or select recordings and then **Export selected**. Ctrl-click (Cmd-click on macOS) selects more than one.
+- **Safari**: choose **History**, **Bookmarks** or **Reading List**, then select **Export CSV**. **Export HTML** saves bookmarks as a file that any browser can import.
+
+Exports that make several files go into a new folder, such as "Messages - <device>" or "Notes - <device>". Nothing is overwritten.
 
 WhatsApp chats include photos, videos, voice messages, documents and stickers when the backup holds them. Shared contacts and locations are shown as text. Group events and Status updates are left out.
 
 > [!NOTE]
-> If a backup holds WhatsApp and WhatsApp Business, only WhatsApp is shown.
+> - A PDF of a chat shows up to 200 photos in JPEG, PNG, GIF or WebP format. Other attachments, such as HEIC photos, are listed by name. Tick **Include attachments** to save every file beside the PDF.
+> - Notes locked with a note password cannot be read.
+> - Voicemail is usually saved as AMR audio. Play it with VLC or another player that supports AMR.
+> - Call history is in encrypted backups only.
+
+### Export everything from a backup
+
+1. Open a backup, then select **Export everything…**.
+2. Untick any kind of data you do not want.
+3. To limit the export to some dates, set **From** and **To**. Leave them empty for all dates.
+4. Tick **Attachments and audio** and **PDF copies of chats and notes** as you like.
+5. Select **Choose folder…**.
+
+Everything goes into one new folder named "<device> data <date>". Contacts and bookmarks have no dates, so they are always exported in full.
 
 ### Export a copy of a backup
 
@@ -340,7 +372,11 @@ flowchart LR
 - `backup.rs`: backups, versions, restore and export.
 - `backupread.rs`: opening and unlocking backups, and copying files out of them.
 - `backupdata.rs`: messages and contacts from backups, and their exports.
-- `whatsapp.rs`: WhatsApp chats from backups, shown and exported like messages.
+- `whatsapp.rs`: WhatsApp and WhatsApp Business chats from backups, shown and exported like messages.
+- `records.rs`: calendars, call history, voicemail, voice memos and Safari from backups.
+- `notes.rs`: notes from backups.
+- `exportall.rs`: **Export everything**.
+- `pdf.rs`: PDF export with bundled Noto fonts (`src-tauri/fonts`), font fallback to the computer's own fonts, and right-to-left text.
 - `apps.rs`, `tools.rs`: apps, console and crash reports.
 - `appdata.rs`: the portable data folder and settings.
 - `applog.rs`: the log file, `iDeviceX.log`, which trims itself and shows the home folder as `~`.

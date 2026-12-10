@@ -115,7 +115,7 @@ export type Conversation = {
   last_text: string;
 };
 export type MessageAttachment = { name: string; mime: string; size: number; domain: string; path: string };
-export type ChatSource = "messages" | "whatsapp";
+export type ChatSource = "messages" | "whatsapp" | "whatsappbusiness";
 export type Message = {
   id: number;
   date: number;
@@ -124,6 +124,74 @@ export type Message = {
   text: string;
   service: string;
   attachments: MessageAttachment[];
+};
+export type BackupContents = {
+  messages: boolean;
+  whatsapp: boolean;
+  whatsapp_business: boolean;
+  contacts: boolean;
+  calendars: boolean;
+  notes: boolean;
+  calls: boolean;
+  voicemail: boolean;
+  memos: boolean;
+  safari: boolean;
+};
+export type CalendarInfo = { id: number; title: string; color: string; count: number };
+export type CalendarEvent = {
+  id: number;
+  calendar_id: number;
+  calendar: string;
+  title: string;
+  location: string;
+  notes: string;
+  url: string;
+  start: number;
+  end: number;
+  all_day: boolean;
+  repeats: string;
+};
+export type Call = { id: number; date: number; duration: number; number: string; name: string; direction: string; kind: string };
+export type Recording = {
+  id: number;
+  date: number;
+  duration: number;
+  title: string;
+  number: string;
+  deleted: boolean;
+  domain: string;
+  path: string;
+  size: number;
+};
+export type Visit = { id: number; date: number; title: string; url: string };
+export type Bookmark = { id: number; title: string; url: string; folder: string };
+export type Safari = { history: Visit[]; bookmarks: Bookmark[]; reading_list: Bookmark[] };
+export type Note = {
+  id: number;
+  title: string;
+  folder: string;
+  created: number;
+  modified: number;
+  text: string;
+  locked: boolean;
+  deleted: boolean;
+};
+/** A date range in ms since 1970; null is open. */
+export type DateRange = { from: number | null; to: number | null };
+export type ExportAllOptions = {
+  messages: boolean;
+  whatsapp: boolean;
+  whatsapp_business: boolean;
+  contacts: boolean;
+  calendars: boolean;
+  notes: boolean;
+  calls: boolean;
+  voicemail: boolean;
+  memos: boolean;
+  safari: boolean;
+  attachments: boolean;
+  pdf: boolean;
+  range: DateRange;
 };
 export type AppInfo = {
   version: string;
@@ -213,14 +281,36 @@ export const api = {
   backupList: (id: string, domain: string, dir: string) => invoke<BEntry[]>("backup_list", { id, domain, dir }),
   backupExport: (id: string, items: [string, string][], dest: string, opId: string) =>
     invoke<string>("backup_export", { id, items, dest, opId }),
-  backupContents: (id: string) => invoke<{ messages: boolean; whatsapp: boolean; contacts: boolean }>("backup_contents", { id }),
+  backupContents: (id: string) => invoke<BackupContents>("backup_contents", { id }),
   backupContacts: (id: string) => invoke<Contact[]>("backup_contacts", { id }),
   backupSaveContacts: (id: string, path: string, format: "vcf" | "csv") =>
     invoke<string>("backup_save_contacts", { id, path, format }),
   backupConversations: (id: string, source: ChatSource) => invoke<Conversation[]>("backup_conversations", { id, source }),
   backupMessages: (id: string, source: ChatSource, chat: number) => invoke<Message[]>("backup_messages", { id, source, chat }),
-  backupExportMessages: (id: string, source: ChatSource, chats: number[], dest: string, html: boolean, csv: boolean, attachments: boolean, opId: string) =>
-    invoke<string>("backup_export_messages", { id, source, chats, dest, html, csv, attachments, opId }),
+  backupExportMessages: (
+    id: string,
+    source: ChatSource,
+    chats: number[],
+    dest: string,
+    f: { html: boolean; csv: boolean; pdf: boolean; attachments: boolean },
+    opId: string,
+  ) => invoke<string>("backup_export_messages", { id, source, chats, dest, ...f, opId }),
+  backupCalendars: (id: string) => invoke<{ calendars: CalendarInfo[]; events: CalendarEvent[] }>("backup_calendars", { id }),
+  backupSaveCalendars: (id: string, path: string, format: "ics" | "csv", calendars: number[]) =>
+    invoke<string>("backup_save_calendars", { id, path, format, calendars }),
+  backupCalls: (id: string) => invoke<Call[]>("backup_calls", { id }),
+  backupSaveCalls: (id: string, path: string) => invoke<string>("backup_save_calls", { id, path }),
+  backupRecordings: (id: string, kind: "voicemail" | "memos") => invoke<Recording[]>("backup_recordings", { id, kind }),
+  backupExportRecordings: (id: string, kind: "voicemail" | "memos", ids: number[], dest: string, opId: string) =>
+    invoke<string>("backup_export_recordings", { id, kind, ids, dest, opId }),
+  backupSafari: (id: string) => invoke<Safari>("backup_safari", { id }),
+  backupSaveSafari: (id: string, path: string, what: "history" | "bookmarks" | "reading", format: "csv" | "html") =>
+    invoke<string>("backup_save_safari", { id, path, what, format }),
+  backupNotes: (id: string) => invoke<Note[]>("backup_notes", { id }),
+  backupExportNotes: (id: string, ids: number[], dest: string, f: { txt: boolean; html: boolean; pdf: boolean }, opId: string) =>
+    invoke<string>("backup_export_notes", { id, ids, dest, ...f, opId }),
+  backupExportAll: (id: string, options: ExportAllOptions, dest: string, opId: string) =>
+    invoke<string>("backup_export_all", { id, options, dest, opId }),
 
   startSyslog: (udid: string) => invoke<void>("start_syslog", { udid }),
   stopSyslog: (udid: string) => invoke<void>("stop_syslog", { udid }),
@@ -249,6 +339,15 @@ export function bytes(n: number | null | undefined): string {
 const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 export function when(ms: number): string {
   return ms > 0 ? dateFmt.format(new Date(ms)) : "—";
+}
+
+/** "4:03" or "1:05:09". */
+export function duration(secs: number): string {
+  const s = Math.max(0, Math.round(secs));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
 }
 
 export const isWindows = navigator.userAgent.includes("Windows");

@@ -15,6 +15,8 @@ use tokio_util::sync::CancellationToken;
 use crate::backupread::{Session, safe_name};
 use crate::files::unique_local;
 use crate::ops::CANCELLED;
+use crate::pdf;
+use crate::records::Range;
 use crate::whatsapp;
 
 const HOME: &str = "HomeDomain";
@@ -267,7 +269,7 @@ pub fn name_book(s: &Session) -> HashMap<String, String> {
     m
 }
 
-fn vcard_escape(s: &str) -> String {
+pub(crate) fn vcard_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace(',', "\\,")
         .replace(';', "\\;")
@@ -276,7 +278,7 @@ fn vcard_escape(s: &str) -> String {
 }
 
 /// Folds a vCard line at 75 bytes without splitting a character.
-fn fold(line: &str, out: &mut String) {
+pub(crate) fn fold(line: &str, out: &mut String) {
     let mut width = 0;
     for c in line.chars() {
         let n = c.len_utf8();
@@ -376,7 +378,7 @@ pub fn vcard(people: &[Contact]) -> String {
 }
 
 /// One CSV field. Text that a spreadsheet would run as a formula gets a leading apostrophe.
-fn csv_field(s: &str) -> String {
+pub(crate) fn csv_field(s: &str) -> String {
     let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{s}")
     } else {
@@ -389,7 +391,7 @@ fn csv_field(s: &str) -> String {
     }
 }
 
-fn csv_row(fields: &[&str], out: &mut String) {
+pub(crate) fn csv_row(fields: &[&str], out: &mut String) {
     out.push_str(
         &fields
             .iter()
@@ -732,7 +734,7 @@ pub fn messages(
     Ok(out)
 }
 
-fn html_escape(s: &str) -> String {
+pub(crate) fn html_escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -748,7 +750,7 @@ fn html_escape(s: &str) -> String {
 }
 
 /// A relative link that works in HTML whatever the characters in the file name.
-fn url_path(rel: &str) -> String {
+pub(crate) fn url_path(rel: &str) -> String {
     let mut o = String::new();
     for b in rel.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
@@ -760,7 +762,7 @@ fn url_path(rel: &str) -> String {
     o
 }
 
-fn local(ms: i64) -> Option<chrono::DateTime<Local>> {
+pub(crate) fn local(ms: i64) -> Option<chrono::DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
 }
 
@@ -887,19 +889,21 @@ fn conversation_csv(msgs: &[Message], saved: &Saved) -> String {
     o
 }
 
-/// Where conversations come from: Messages (sms.db) or WhatsApp (ChatStorage.sqlite).
+/// Where conversations come from: Messages (sms.db), WhatsApp or WhatsApp Business (ChatStorage.sqlite).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Messages,
     Whatsapp,
+    Whatsappbusiness,
 }
 
 impl Source {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Source::Messages => "Messages",
             Source::Whatsapp => "WhatsApp",
+            Source::Whatsappbusiness => "WhatsApp Business",
         }
     }
 }
@@ -907,7 +911,8 @@ impl Source {
 pub fn chat_list(s: &Session, src: Source, book: &HashMap<String, String>) -> Result<Vec<Conversation>, String> {
     match src {
         Source::Messages => conversations(s, book),
-        Source::Whatsapp => whatsapp::conversations(s, book),
+        Source::Whatsapp => whatsapp::conversations(s, false, book),
+        Source::Whatsappbusiness => whatsapp::conversations(s, true, book),
     }
 }
 
@@ -919,14 +924,72 @@ pub fn chat_messages(
 ) -> Result<Vec<Message>, String> {
     match src {
         Source::Messages => messages(s, chat, book),
-        Source::Whatsapp => whatsapp::messages(s, chat, book),
+        Source::Whatsapp => whatsapp::messages(s, false, chat, book),
+        Source::Whatsappbusiness => whatsapp::messages(s, true, chat, book),
     }
 }
 
 pub struct ExportOptions {
     pub html: bool,
     pub csv: bool,
+    pub pdf: bool,
     pub attachments: bool,
+    /// Only messages in this date range are exported.
+    pub range: Range,
+}
+
+/// Most photos embedded in one conversation's PDF; later ones are listed by name.
+/// Every photo is still saved in the Attachments folder.
+const PDF_IMAGES: usize = 200;
+
+fn conversation_pdf(
+    c: &Conversation,
+    msgs: &[Message],
+    saved: &Saved,
+    dir: &Path,
+    device: &str,
+    fonts: &mut pdf::Fonts,
+) -> Result<Vec<u8>, String> {
+    let mut w = pdf::Writer::new(fonts, &c.title);
+    w.heading(&c.title);
+    w.meta(&format!(
+        "{} messages · {} · exported from a backup of {device} by iDeviceX",
+        msgs.len(),
+        c.handles.join(", ")
+    ));
+    w.gap(4.0);
+    let (mut day, mut last_sender, mut embedded) = (String::new(), String::new(), 0usize);
+    for m in msgs {
+        let when = local(m.date);
+        let this_day = when.map(|d| d.format("%A %-d %B %Y").to_string()).unwrap_or_default();
+        if this_day != day {
+            w.day(&this_day);
+            day = this_day;
+            last_sender.clear();
+        }
+        let sender = (!m.from_me && c.group && m.sender != last_sender).then_some(m.sender.as_str());
+        last_sender = m.sender.clone();
+        let (mut images, mut others) = (Vec::new(), Vec::new());
+        for a in &m.attachments {
+            let file = saved.get(&m.id).and_then(|v| v.iter().find(|(_, x)| x.name == a.name));
+            let img = match file {
+                Some((rel, _)) if a.mime.starts_with("image/") && embedded < PDF_IMAGES => {
+                    std::fs::read(dir.join(rel)).ok().and_then(pdf::image)
+                }
+                _ => None,
+            };
+            match img {
+                Some(i) => {
+                    embedded += 1;
+                    images.push(i);
+                }
+                None => others.push(a.name.clone()),
+            }
+        }
+        let time = when.map(|d| d.format("%H:%M").to_string()).unwrap_or_default();
+        w.bubble(m.from_me, sender, &m.text, images, &others, &time);
+    }
+    w.finish()
 }
 
 /// Exports conversations into a new folder in `dest`: one folder per conversation with
@@ -950,12 +1013,20 @@ pub fn export_messages(
         .map_err(|e| format!("Could not create {}: {e}", root.display()))?;
     let (mut done, mut saved_n, mut missing, mut exported) = (0u64, 0u64, 0u64, 0u64);
     let mut count = 0u64;
+    let mut fonts = opt.pdf.then(pdf::Fonts::new);
     for c in picked {
         if cancel.is_cancelled() {
             return Err(CANCELLED.into());
         }
         progress(done, total, &c.title);
-        let msgs = chat_messages(s, src, c.id, &book)?;
+        let mut msgs = chat_messages(s, src, c.id, &book)?;
+        if !opt.range.is_all() {
+            msgs.retain(|m| opt.range.has(m.date));
+            if msgs.is_empty() {
+                done += c.count;
+                continue;
+            }
+        }
         let dir = unique_local(&root, &safe_name(&c.title));
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
@@ -996,6 +1067,11 @@ pub fn export_messages(
         }
         if opt.csv {
             write("Conversation.csv", conversation_csv(&msgs, &saved))?;
+        }
+        if let Some(fonts) = fonts.as_mut() {
+            let p = dir.join("Conversation.pdf");
+            let body = conversation_pdf(c, &msgs, &saved, &dir, &s.device_name, fonts)?;
+            std::fs::write(&p, body).map_err(|e| format!("Could not write {}: {e}", p.display()))?;
         }
         done += c.count;
         exported += msgs.len() as u64;
@@ -1150,9 +1226,7 @@ pub(crate) mod tests {
 
     pub fn session(password: Option<&str>) -> (tempfile::TempDir, Session) {
         let dir = tempfile::tempdir().unwrap();
-        crate::backupread::tests::make_backup(
-            dir.path(),
-            &[
+        let mut files = vec![
                 (HOME, SMS_DB, bytes_of(&sms())),
                 (HOME, ADDRESS_BOOK, bytes_of(&address_book())),
                 (
@@ -1166,9 +1240,10 @@ pub(crate) mod tests {
                     bytes_of(&whatsapp::tests::chat_storage()),
                 ),
                 (whatsapp::tests::DOMAIN, whatsapp::tests::PHOTO, b"jpegdata!!".to_vec()),
-            ],
-            password,
-        );
+        ];
+        files.extend(crate::records::tests::files());
+        files.extend(crate::notes::tests::files());
+        crate::backupread::tests::make_backup(dir.path(), &files, password);
         let s = Session::open(dir.path(), password).unwrap();
         (dir, s)
     }
@@ -1243,7 +1318,9 @@ pub(crate) mod tests {
         let opt = ExportOptions {
             html: true,
             csv: true,
+            pdf: true,
             attachments: true,
+            range: Range::all(),
         };
         let ids: Vec<i64> = convs.iter().map(|c| c.id).collect();
         let (n, msgs, saved, missing, root) = export_messages(
@@ -1273,6 +1350,8 @@ pub(crate) mod tests {
         assert!(!html.contains("<b>at</b>"));
         assert!(html.contains("<img src=\"Attachments/IMG_0001.JPG\""));
         assert!(html.contains("[missing.pdf]"));
+        let pdf = std::fs::read(dir.join("Conversation.pdf")).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
         let csv = std::fs::read_to_string(root.join("Climbing/Conversation.csv")).unwrap();
         assert!(csv.contains("'=SUM(A1)"), "formulas are defused");
         // Exporting again never overwrites.

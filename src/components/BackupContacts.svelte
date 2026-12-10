@@ -111,6 +111,7 @@
   .bar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     margin-bottom: 12px;
   }
@@ -119,6 +120,7 @@
   }
   .count {
     font-size: 12px;
+    white-space: nowrap;
   }
   .split {
     display: grid;

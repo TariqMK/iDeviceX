@@ -1,4 +1,4 @@
-<!-- Messages or WhatsApp chats from an open backup: conversations, the selected thread, and export as HTML or CSV with attachments. -->
+<!-- Messages or WhatsApp chats from an open backup: conversations, the selected thread, and export as HTML, PDF or CSV with attachments. -->
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
@@ -7,7 +7,7 @@
   import { ui } from "../lib/ui.svelte";
 
   let { id, source = "messages" }: { id: string; source?: ChatSource } = $props();
-  let what = $derived(source === "whatsapp" ? "WhatsApp chats" : "messages");
+  let what = $derived(source === "whatsapp" ? "WhatsApp chats" : source === "whatsappbusiness" ? "WhatsApp Business chats" : "messages");
 
   const PAGE = 300;
   let convs = $state<Conversation[]>([]);
@@ -25,6 +25,7 @@
   let exporting = $state<number[] | null>(null);
   let optHtml = $state(true);
   let optCsv = $state(false);
+  let optPdf = $state(false);
   let optAttachments = $state(true);
 
   let shown = $derived.by(() => {
@@ -70,12 +71,12 @@
 
   async function runExport() {
     const chats = exporting;
-    if (!chats || (!optHtml && !optCsv)) return;
+    if (!chats || (!optHtml && !optCsv && !optPdf)) return;
     const dest = await open({ directory: true, title: "Choose where to save the export" });
     if (!dest || Array.isArray(dest)) return;
     exporting = null;
     const label = chats.length === 1 ? "Export conversation" : `Export ${chats.length} conversations`;
-    await ui.run(label, (op) => api.backupExportMessages(id, source, chats, dest, optHtml, optCsv, optAttachments, op));
+    await ui.run(label, (op) => api.backupExportMessages(id, source, chats, dest, { html: optHtml, csv: optCsv, pdf: optPdf, attachments: optAttachments }, op));
   }
 </script>
 
@@ -100,11 +101,12 @@
         {exporting.length === 1 ? `Export “${convs.find((c) => c.id === exporting![0])?.title}” as` : `Export all ${exporting.length} conversations as`}
       </span>
       <label><input type="checkbox" bind:checked={optHtml} />Web page (HTML)</label>
+      <label><input type="checkbox" bind:checked={optPdf} />PDF</label>
       <label><input type="checkbox" bind:checked={optCsv} />Spreadsheet (CSV)</label>
       <label><input type="checkbox" bind:checked={optAttachments} />Include attachments</label>
       <span class="spacer"></span>
       <button class="btn quiet" onclick={() => (exporting = null)}>Cancel</button>
-      <button class="btn primary" disabled={!optHtml && !optCsv} onclick={runExport}>Choose folder…</button>
+      <button class="btn primary" disabled={!optHtml && !optCsv && !optPdf} onclick={runExport}>Choose folder…</button>
     </div>
   {/if}
 
@@ -155,6 +157,7 @@
   .bar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     margin-bottom: 12px;
   }
@@ -163,6 +166,7 @@
   }
   .count {
     font-size: 12px;
+    white-space: nowrap;
   }
   .export {
     display: flex;

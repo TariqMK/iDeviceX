@@ -53,6 +53,13 @@ cbc = "0.1"
 zip = { version = "9", default-features = false }
 keyring = "4"
 log = "0.4"
+# Backup data: gzip for Notes, and PDF export (krilla writes the file, rustybuzz shapes text,
+# unicode-bidi orders right-to-left text, fontdb finds the computer's fonts for fallback).
+flate2 = "1"
+krilla = "0.8.2"
+rustybuzz = "0.20.1"
+unicode-bidi = "0.3"
+fontdb = "0.23"
 # The update check: one HTTPS request, with certificates checked by the operating system
 # (rustls-platform-verifier) and ring for crypto, which idevice already uses.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }

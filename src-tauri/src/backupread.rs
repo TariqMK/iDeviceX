@@ -1,6 +1,6 @@
-// Reads local backups (iOS 10.2 and later): unlocks encrypted ones with the user's password,
-// lists their files and copies files out. Never writes to the backup. The file list
-// (Manifest.db) is decrypted into memory only, never to disk.
+// Reads local backups: unlocks encrypted ones with the user's password, lists their files and
+// copies files out. Never writes to the backup. The file list (Manifest.db, or Manifest.mbdb
+// in backups from iOS 10.1 and earlier) is read into memory only, never to disk.
 
 use aes::cipher::{BlockDecryptMut, KeyIvInit, generic_array::GenericArray};
 use aes_kw::KekAes256;
@@ -319,10 +319,8 @@ fn read_plist(path: &Path) -> Option<plist::Dictionary> {
 
 impl Session {
     pub fn open(root: &Path, password: Option<&str>) -> Result<Session, String> {
+        let old = !root.join("Manifest.db").exists() && root.join("Manifest.mbdb").exists();
         let Some(manifest) = read_plist(&root.join("Manifest.plist")) else {
-            if root.join("Manifest.mbdb").exists() {
-                return Err("This backup is from iOS 10.1 or earlier. iDeviceX reads backups from iOS 10.2 and later.".into());
-            }
             return Err("This backup has no readable Manifest.plist. It may be incomplete.".into());
         };
         let device_name = read_plist(&root.join("Info.plist"))
@@ -337,6 +335,28 @@ impl Session {
             .and_then(|v| v.as_boolean())
             .unwrap_or(false);
 
+        if old {
+            let data = std::fs::read(root.join("Manifest.mbdb"))
+                .map_err(|e| format!("Could not read the backup's file list (Manifest.mbdb): {e}"))?;
+            let keys = if encrypted {
+                let password = password.filter(|p| !p.is_empty()).ok_or(PASSWORD_NEEDED)?;
+                let bag = manifest
+                    .get("BackupKeyBag")
+                    .and_then(|v| v.as_data())
+                    .ok_or("The backup has no key list.")?;
+                Some(unlock(&parse_keybag(bag)?, password)?)
+            } else {
+                None
+            };
+            return Ok(Session {
+                root: root.to_path_buf(),
+                db: Mutex::new(mbdb_files(&data)?),
+                dbs: Mutex::new(HashMap::new()),
+                keys,
+                device_name,
+                encrypted,
+            });
+        }
         let mut data = std::fs::read(root.join("Manifest.db"))
             .map_err(|e| format!("Could not read the backup's file list (Manifest.db): {e}"))?;
         let keys = if encrypted {
@@ -508,6 +528,14 @@ impl Session {
         Ok(out)
     }
 
+    /// Where a file's data is: in a folder named by the first two characters of its ID, or,
+    /// in backups from iOS 9 and earlier, directly in the backup folder.
+    fn blob(&self, id: &str) -> PathBuf {
+        let nested = self.root.join(&id[..2]).join(id);
+        let flat = self.root.join(id);
+        if !nested.exists() && flat.exists() { flat } else { nested }
+    }
+
     /// The record of one file, if the backup lists it.
     fn record(&self, domain: &str, path: &str) -> Option<Meta> {
         let db = self.db.lock().unwrap();
@@ -525,13 +553,37 @@ impl Session {
         self.record(domain, path).is_some()
     }
 
+    /// Files whose path ends with `suffix` (after a '/' or as the whole path): (domain, path).
+    /// Used for data that has moved between domains across iOS versions.
+    pub fn find(&self, suffix: &str) -> Vec<(String, String)> {
+        let db = self.db.lock().unwrap();
+        let Ok(mut st) = db.prepare(
+            "SELECT domain, relativePath FROM Files WHERE flags = 1 AND (relativePath = ?1 OR relativePath LIKE '%/' || ?1) ORDER BY domain, relativePath",
+        ) else {
+            return vec![];
+        };
+        st.query_map([suffix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map(|rows| {
+                rows.filter_map(Result::ok)
+                    // LIKE treats _ and % as wildcards; check the real ending.
+                    .filter(|(_, p)| p == suffix || p.ends_with(&format!("/{suffix}")))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The size of a file as recorded in the backup, if it is listed.
+    pub fn file_size(&self, domain: &str, path: &str) -> Option<u64> {
+        self.record(domain, path).map(|m| m.size)
+    }
+
     /// Reads one file from the backup into memory, decrypted.
     pub fn read_file(&self, domain: &str, path: &str) -> Result<Vec<u8>, String> {
         let meta = self
             .record(domain, path)
             .ok_or_else(|| format!("The backup does not contain {path}."))?;
         let id = file_id(domain, path);
-        let src = self.root.join(&id[..2]).join(&id);
+        let src = self.blob(&id);
         if !src.exists() {
             return Err(format!(
                 "{path} is listed in the backup but missing from its folder."
@@ -561,7 +613,7 @@ impl Session {
             .record(domain, path)
             .ok_or_else(|| format!("The backup does not contain {path}."))?;
         let id = file_id(domain, path);
-        let src = self.root.join(&id[..2]).join(&id);
+        let src = self.blob(&id);
         let name = target
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -669,7 +721,7 @@ impl Session {
             let name = rp.rsplit('/').next().unwrap_or(&rp).to_string();
             progress(done, total, &name);
             let id = file_id(&domain, &rp);
-            let src = self.root.join(&id[..2]).join(&id);
+            let src = self.blob(&id);
             if !src.exists() {
                 missing += 1;
                 continue;
@@ -769,6 +821,76 @@ impl Session {
         }
         out.flush().map_err(write_err)
     }
+}
+
+/// Reads Manifest.mbdb (iOS 5 to 10.1) into an in-memory Files table shaped like Manifest.db's,
+/// with each record stored as a small plist that `parse_meta` reads.
+pub fn mbdb_files(data: &[u8]) -> Result<Connection, String> {
+    let damaged = || "The backup's file list (Manifest.mbdb) is damaged.".to_string();
+    if !data.starts_with(b"mbdb\x05\x00") {
+        return Err(damaged());
+    }
+    let mut at = 6;
+    let bytes = |at: &mut usize, n: usize| -> Option<&[u8]> {
+        let b = data.get(*at..at.checked_add(n)?)?;
+        *at += n;
+        Some(b)
+    };
+    let string = |at: &mut usize| -> Option<Vec<u8>> {
+        let n = u16::from_be_bytes(bytes(at, 2)?.try_into().ok()?);
+        if n == 0xFFFF { Some(vec![]) } else { Some(bytes(at, n as usize)?.to_vec()) }
+    };
+    let num = |at: &mut usize, n: usize| -> Option<u64> { Some(bytes(at, n)?.iter().fold(0u64, |a, b| (a << 8) | *b as u64)) };
+    let db = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    db.execute_batch(
+        "CREATE TABLE Files (fileID TEXT, domain TEXT, relativePath TEXT, flags INTEGER, file BLOB); BEGIN;",
+    )
+    .map_err(|e| e.to_string())?;
+    {
+        let mut st = db.prepare("INSERT INTO Files VALUES (?1, ?2, ?3, ?4, ?5)").map_err(|e| e.to_string())?;
+        while at < data.len() {
+            let mut rec = || -> Option<(String, String, i64, Vec<u8>)> {
+                let domain = String::from_utf8_lossy(&string(&mut at)?).into_owned();
+                let path = String::from_utf8_lossy(&string(&mut at)?).into_owned();
+                string(&mut at)?; // link target
+                string(&mut at)?; // data hash
+                let key = string(&mut at)?;
+                let mode = num(&mut at, 2)?;
+                num(&mut at, 8)?; // inode
+                num(&mut at, 8)?; // user and group
+                let modified = num(&mut at, 4)?;
+                num(&mut at, 8)?; // accessed and created
+                let size = num(&mut at, 8)?;
+                num(&mut at, 1)?; // protection class
+                for _ in 0..num(&mut at, 1)? {
+                    string(&mut at)?;
+                    string(&mut at)?;
+                }
+                let flags = match mode & 0xF000 {
+                    0x4000 => 2,
+                    0xA000 => 4,
+                    _ => 1,
+                };
+                let mut root = plist::Dictionary::new();
+                root.insert("Size".into(), Value::Integer(size.into()));
+                root.insert("LastModified".into(), Value::Integer(modified.into()));
+                if !key.is_empty() {
+                    root.insert("EncryptionKey".into(), Value::Data(key));
+                }
+                let mut top = plist::Dictionary::new();
+                top.insert("root".into(), Value::Dictionary(root));
+                let mut d = plist::Dictionary::new();
+                d.insert("$top".into(), Value::Dictionary(top));
+                let mut blob = Vec::new();
+                Value::Dictionary(d).to_writer_binary(&mut blob).ok()?;
+                Some((domain, path, flags, blob))
+            };
+            let (domain, path, flags, blob) = rec().ok_or_else(damaged)?;
+            st.execute(params![file_id(&domain, &path), domain, path, flags, blob]).map_err(|e| e.to_string())?;
+        }
+    }
+    db.execute_batch("COMMIT; CREATE INDEX files_domain ON Files(domain, relativePath);").map_err(|e| e.to_string())?;
+    Ok(db)
 }
 
 /// Opens an SQLite database held in memory, read-only, after applying its write-ahead log if given.
@@ -930,6 +1052,37 @@ pub(crate) mod tests {
 
     /// Writes a backup in Apple's layout. With a password, it is encrypted the way iOS does it.
     pub(crate) fn make_backup(dir: &Path, files: &[(&str, &str, Vec<u8>)], password: Option<&str>) {
+        make_backup_as(dir, files, password, false)
+    }
+
+    fn mbdb_string(out: &mut Vec<u8>, b: &[u8]) {
+        if b.is_empty() {
+            out.extend_from_slice(&[0xFF, 0xFF]);
+        } else {
+            out.extend_from_slice(&(b.len() as u16).to_be_bytes());
+            out.extend_from_slice(b);
+        }
+    }
+
+    fn mbdb_record(out: &mut Vec<u8>, domain: &str, path: &str, mode: u16, size: u64, key: &[u8]) {
+        mbdb_string(out, domain.as_bytes());
+        mbdb_string(out, path.as_bytes());
+        mbdb_string(out, b"");
+        mbdb_string(out, &[7u8; 20]);
+        mbdb_string(out, key);
+        out.extend_from_slice(&mode.to_be_bytes());
+        out.extend_from_slice(&[0u8; 16]); // inode, user, group
+        out.extend_from_slice(&1_700_000_000u32.to_be_bytes());
+        out.extend_from_slice(&[0u8; 8]); // accessed, created
+        out.extend_from_slice(&size.to_be_bytes());
+        out.push(3);
+        out.push(1);
+        mbdb_string(out, b"com.apple.backup.test");
+        mbdb_string(out, b"x");
+    }
+
+    /// With `old`, writes the layout of iOS 9 and earlier: Manifest.mbdb, files directly in the folder.
+    pub(crate) fn make_backup_as(dir: &Path, files: &[(&str, &str, Vec<u8>)], password: Option<&str>, old: bool) {
         let mut info = Dictionary::new();
         info.insert("Device Name".into(), Value::String("Test iPhone".into()));
         Value::Dictionary(info)
@@ -972,6 +1125,7 @@ pub(crate) mod tests {
         }
 
         let db_path = dir.join("build.db");
+        let mut mbdb = b"mbdb\x05\x00".to_vec();
         {
             let db = Connection::open(&db_path).unwrap();
             db.execute_batch(
@@ -982,6 +1136,7 @@ pub(crate) mod tests {
             domains.sort();
             domains.dedup();
             for d in domains {
+                mbdb_record(&mut mbdb, d, "", 0o040755, 0, b"");
                 db.execute(
                     "INSERT INTO Files VALUES (?1, ?2, '', 2, ?3)",
                     params![file_id(d, ""), d, record(0, 0, None)],
@@ -999,8 +1154,14 @@ pub(crate) mod tests {
                     }
                     None => (data.clone(), None),
                 };
-                std::fs::create_dir_all(dir.join(&id[..2])).unwrap();
-                std::fs::write(dir.join(&id[..2]).join(&id), stored).unwrap();
+                if old {
+                    std::fs::write(dir.join(&id), stored).unwrap();
+                    let k = key.clone().unwrap_or_default();
+                    mbdb_record(&mut mbdb, domain, path, 0o100644, data.len() as u64, &k);
+                } else {
+                    std::fs::create_dir_all(dir.join(&id[..2])).unwrap();
+                    std::fs::write(dir.join(&id[..2]).join(&id), stored).unwrap();
+                }
                 db.execute(
                     "INSERT INTO Files VALUES (?1, ?2, ?3, 1, ?4)",
                     params![
@@ -1019,7 +1180,9 @@ pub(crate) mod tests {
         let mut manifest = Dictionary::new();
         manifest.insert("IsEncrypted".into(), Value::Boolean(password.is_some()));
         manifest.insert("BackupKeyBag".into(), Value::Data(kb));
-        if password.is_some() {
+        if old {
+            std::fs::write(dir.join("Manifest.mbdb"), mbdb).unwrap();
+        } else if password.is_some() {
             let mk = [0x33u8; 32];
             let mut wrapped = 4u32.to_le_bytes().to_vec();
             wrapped.extend(wrap(&class_key(4), &mk));
@@ -1148,6 +1311,40 @@ pub(crate) mod tests {
             std::fs::read(dir.path().join(&id[..2]).join(&id)).unwrap(),
             sample()[1].2
         );
+    }
+
+    #[test]
+    fn reads_old_backups_with_manifest_mbdb() {
+        for pw in [None, Some("old horse")] {
+            let dir = tempfile::tempdir().unwrap();
+            make_backup_as(dir.path(), &sample(), pw, true);
+            assert!(dir.path().join("Manifest.mbdb").exists() && !dir.path().join("Manifest.db").exists());
+            if pw.is_some() {
+                assert_eq!(Session::open(dir.path(), Some("wrong")).err().unwrap(), WRONG_PASSWORD);
+            }
+            let s = Session::open(dir.path(), pw).unwrap();
+            assert_eq!(s.encrypted, pw.is_some());
+            assert_eq!(s.file_count(), 6);
+            let top: Vec<String> = s.list("", "").unwrap().into_iter().map(|e| e.name).collect();
+            assert_eq!(top, ["Apps", "Camera Roll", "Home"]);
+            let lib = s.list("HomeDomain", "Library").unwrap();
+            assert_eq!(lib[3].size, 16);
+            assert_eq!(lib[3].modified, 1_700_000_000_000);
+            check_contents(&s);
+        }
+    }
+
+    #[test]
+    fn data_views_work_on_old_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = vec![(
+            "HomeDomain",
+            "Library/AddressBook/AddressBook.sqlitedb",
+            crate::backupdata::tests::bytes_of(&crate::backupdata::tests::address_book()),
+        )];
+        make_backup_as(dir.path(), &files, Some("pw"), true);
+        let s = Session::open(dir.path(), Some("pw")).unwrap();
+        assert_eq!(crate::backupdata::contacts(&s).unwrap().len(), 3);
     }
 
     #[test]

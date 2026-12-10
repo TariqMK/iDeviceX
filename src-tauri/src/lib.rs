@@ -7,9 +7,13 @@ mod backup;
 mod backupdata;
 mod backupread;
 mod device;
+mod exportall;
 mod files;
 mod heic;
+mod notes;
 mod ops;
+mod pdf;
+mod records;
 mod secrets;
 mod tools;
 mod update;
@@ -845,18 +849,242 @@ async fn backup_export(
 struct BackupContents {
     messages: bool,
     whatsapp: bool,
+    whatsapp_business: bool,
     contacts: bool,
+    calendars: bool,
+    notes: bool,
+    calls: bool,
+    voicemail: bool,
+    memos: bool,
+    safari: bool,
 }
 
 /// Which data views a backup can show.
 #[tauri::command]
-fn backup_contents(state: State<AppState>, id: String) -> R<BackupContents> {
+async fn backup_contents(state: State<'_, AppState>, id: String) -> R<BackupContents> {
     let s = open_backup(&state, &id)?;
-    Ok(BackupContents {
+    tokio::task::spawn_blocking(move || BackupContents {
         messages: backupdata::has_messages(&s),
-        whatsapp: whatsapp::has_whatsapp(&s),
+        whatsapp: whatsapp::has_whatsapp(&s, false),
+        whatsapp_business: whatsapp::has_whatsapp(&s, true),
         contacts: backupdata::has_contacts(&s),
+        calendars: records::has_calendars(&s),
+        notes: notes::has_notes(&s),
+        calls: records::has_calls(&s),
+        voicemail: records::has_voicemail(&s),
+        memos: records::has_memos(&s),
+        safari: records::has_safari(&s),
     })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Runs blocking work on a backup off the main thread.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+/// Runs a long export with progress events and Cancel.
+async fn with_progress<T: Send + 'static>(
+    app: AppHandle,
+    state: &AppState,
+    op_id: &str,
+    f: impl FnOnce(&CancellationToken, &dyn Fn(u64, u64, &str)) -> R<T> + Send + 'static,
+) -> R<T> {
+    let token = state.ops.start(op_id);
+    let op = op_id.to_string();
+    let r = tokio::task::spawn_blocking(move || {
+        let rep = Reporter::new(&app, &op);
+        f(&token, &|done, total, name| rep.report(done, total, false, name.to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    state.ops.finish(op_id);
+    r
+}
+
+fn plural(n: usize, w: &str) -> String {
+    format!("{n} {w}{}", if n == 1 { "" } else { "s" })
+}
+
+fn save_text(path: &str, body: String) -> R<()> {
+    std::fs::write(path, body).map_err(|e| format!("Could not save {path}: {e}"))
+}
+
+fn folder_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+#[tauri::command]
+async fn backup_calendars(state: State<'_, AppState>, id: String) -> R<records::Calendars> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || records::calendars(&s)).await
+}
+
+/// Saves events as one iCal (.ics) or CSV file. `calendars` empty means all calendars.
+#[tauri::command]
+async fn backup_save_calendars(
+    state: State<'_, AppState>,
+    id: String,
+    path: String,
+    format: String,
+    calendars: Vec<i64>,
+) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || {
+        let all = records::calendars(&s)?;
+        let ev = records::pick_events(&all, &calendars, records::Range::all());
+        let name = match calendars.as_slice() {
+            [one] => all.calendars.iter().find(|c| c.id == *one).map(|c| c.title.clone()).unwrap_or_default(),
+            _ => format!("Calendars - {}", s.device_name),
+        };
+        save_text(&path, if format == "csv" { records::events_csv(&ev) } else { records::ics(&ev, &name) })?;
+        Ok(format!("Saved {}.", plural(ev.len(), "event")))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn backup_calls(state: State<'_, AppState>, id: String) -> R<Vec<records::Call>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || records::calls(&s, &backupdata::name_book(&s))).await
+}
+
+#[tauri::command]
+async fn backup_save_calls(state: State<'_, AppState>, id: String, path: String) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || {
+        let calls = records::calls(&s, &backupdata::name_book(&s))?;
+        let refs: Vec<&records::Call> = calls.iter().collect();
+        save_text(&path, records::calls_csv(&refs))?;
+        Ok(format!("Saved {}.", plural(calls.len(), "call")))
+    })
+    .await
+}
+
+fn recordings(s: &backupread::Session, kind: &str) -> R<Vec<records::Recording>> {
+    if kind == "voicemail" {
+        records::voicemail(s, &backupdata::name_book(s))
+    } else {
+        records::memos(s)
+    }
+}
+
+/// Voicemail ("voicemail") or voice memos ("memos").
+#[tauri::command]
+async fn backup_recordings(state: State<'_, AppState>, id: String, kind: String) -> R<Vec<records::Recording>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || recordings(&s, &kind)).await
+}
+
+/// Copies the audio of the chosen recordings (all when empty) into a new folder, with a CSV list.
+#[tauri::command]
+async fn backup_export_recordings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    kind: String,
+    ids: Vec<i64>,
+    dest: String,
+    op_id: String,
+) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    with_progress(app, &state, &op_id, move |t, p| {
+        let all = recordings(&s, &kind)?;
+        let picked: Vec<&records::Recording> = all.iter().filter(|r| ids.is_empty() || ids.contains(&r.id)).collect();
+        let (saved, missing, root) = records::export_recordings(&s, &picked, kind == "voicemail", Path::new(&dest), t, p)?;
+        let mut msg = format!("Saved {} to {}.", plural(saved as usize, "recording"), folder_name(&root));
+        if missing > 0 {
+            msg.push_str(&format!(" {} had no audio in the backup.", plural(missing as usize, "recording")));
+        }
+        Ok(msg)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn backup_safari(state: State<'_, AppState>, id: String) -> R<records::Safari> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || records::safari(&s)).await
+}
+
+/// Saves Safari "history", "bookmarks" or "reading" (Reading List) as "csv", or bookmarks as "html".
+#[tauri::command]
+async fn backup_save_safari(
+    state: State<'_, AppState>,
+    id: String,
+    path: String,
+    what: String,
+    format: String,
+) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || {
+        let sf = records::safari(&s)?;
+        let (body, n, word) = match what.as_str() {
+            "history" => {
+                let v: Vec<&records::Visit> = sf.history.iter().collect();
+                (records::history_csv(&v), v.len(), "history item")
+            }
+            _ => {
+                let list = if what == "reading" { &sf.reading_list } else { &sf.bookmarks };
+                let v: Vec<&records::Bookmark> = list.iter().collect();
+                let title = if what == "reading" { "Reading List" } else { "Bookmarks" };
+                let body = if format == "html" { records::bookmarks_html(&v, title) } else { records::bookmarks_csv(&v) };
+                (body, v.len(), if what == "reading" { "Reading List item" } else { "bookmark" })
+            }
+        };
+        save_text(&path, body)?;
+        Ok(format!("Saved {}.", plural(n, word)))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn backup_notes(state: State<'_, AppState>, id: String) -> R<Vec<notes::Note>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || notes::notes(&s)).await
+}
+
+/// Exports the chosen notes (all when empty) as text, HTML and/or PDF into a new folder.
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn backup_export_notes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    ids: Vec<i64>,
+    dest: String,
+    txt: bool,
+    html: bool,
+    pdf: bool,
+    op_id: String,
+) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    with_progress(app, &state, &op_id, move |t, p| {
+        let f = notes::NoteFormats { txt, html, pdf };
+        let (n, root) = notes::export_notes(&s, &ids, Path::new(&dest), &f, records::Range::all(), t, p)?;
+        Ok(format!("Exported {} to {}.", plural(n as usize, "note"), folder_name(&root)))
+    })
+    .await
+}
+
+/// Exports every chosen kind of data into one new folder.
+#[tauri::command]
+async fn backup_export_all(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    options: exportall::AllOptions,
+    dest: String,
+    op_id: String,
+) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    with_progress(app, &state, &op_id, move |t, p| {
+        let (lines, root) = exportall::export_all(&s, &options, Path::new(&dest), t, p)?;
+        Ok(format!("Saved to {}. {}.", folder_name(&root), lines.join(". ")))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -931,6 +1159,7 @@ async fn backup_export_messages(
     dest: String,
     html: bool,
     csv: bool,
+    pdf: bool,
     attachments: bool,
     op_id: String,
 ) -> R<String> {
@@ -943,7 +1172,9 @@ async fn backup_export_messages(
         let opt = backupdata::ExportOptions {
             html,
             csv,
+            pdf,
             attachments,
+            range: records::Range::all(),
         };
         backupdata::export_messages(
             &s,
@@ -1265,6 +1496,17 @@ pub fn run() {
             backup_conversations,
             backup_messages,
             backup_export_messages,
+            backup_calendars,
+            backup_save_calendars,
+            backup_calls,
+            backup_save_calls,
+            backup_recordings,
+            backup_export_recordings,
+            backup_safari,
+            backup_save_safari,
+            backup_notes,
+            backup_export_notes,
+            backup_export_all,
         ])
         .build(context())
         .expect("error while starting iDeviceX")

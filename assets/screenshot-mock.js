@@ -126,7 +126,67 @@
     list_backups: () => ({ backups, notes: [] }),
     backup_size: (a) => sizes[backups.findIndex((b) => b.path === a.path)] ?? 1e9,
     backup_open: () => ({ id: "s1", device_name: device.name, encrypted: true, files: 182_406 }),
-    backup_contents: () => ({ messages: true, contacts: true }),
+    backup_contents: () => ({
+      messages: true,
+      whatsapp: true,
+      whatsapp_business: false,
+      contacts: true,
+      calendars: true,
+      notes: true,
+      calls: true,
+      voicemail: true,
+      memos: true,
+      safari: true,
+    }),
+    backup_calendars: () => ({
+      calendars: [
+        { id: 1, title: "Home", color: "#0F766E", count: 3 },
+        { id: 2, title: "Work", color: "#B45309", count: 2 },
+      ],
+      events: [
+        { id: 1, calendar_id: 1, calendar: "Home", title: "Dinner with Priya", location: "Park Row, Leeds", notes: "Table for two at 7", url: "", start: T0 + 2 * DAY + 600 * MIN, end: T0 + 2 * DAY + 720 * MIN, all_day: false, repeats: "" },
+        { id: 2, calendar_id: 2, calendar: "Work", title: "Team planning", location: "Room 3", notes: "", url: "", start: T0 + DAY, end: T0 + DAY + 60 * MIN, all_day: false, repeats: "Every week" },
+        { id: 3, calendar_id: 1, calendar: "Home", title: "Climbing", location: "The Depot", notes: "Bring shoes and chalk", url: "", start: T0 - 2 * DAY, end: T0 - 2 * DAY + 90 * MIN, all_day: false, repeats: "Every 2 weeks" },
+        { id: 4, calendar_id: 1, calendar: "Home", title: "Mum's birthday", location: "", notes: "", url: "", start: Date.UTC(2026, 10, 20), end: Date.UTC(2026, 10, 21) - 1000, all_day: true, repeats: "Every year" },
+        { id: 5, calendar_id: 2, calendar: "Work", title: "Dentist check-up", location: "Northside Dental", notes: "", url: "", start: T0 - 9 * DAY, end: T0 - 9 * DAY + 30 * MIN, all_day: false, repeats: "" },
+      ],
+    }),
+    backup_calls: () => [
+      { id: 1, date: T0 - 50 * MIN, duration: 0, number: "+447700900123", name: "Priya Shah", direction: "Missed", kind: "Phone" },
+      { id: 2, date: T0 - 3 * 60 * MIN, duration: 754, number: "+447700900777", name: "Mum", direction: "Outgoing", kind: "FaceTime Video" },
+      { id: 3, date: T0 - DAY, duration: 125, number: "+441134960000", name: "Northside Dental", direction: "Incoming", kind: "Phone" },
+      { id: 4, date: T0 - 2 * DAY, duration: 61, number: "+447700900888", name: "Sam Okafor", direction: "Incoming", kind: "WhatsApp" },
+      { id: 5, date: T0 - 4 * DAY, duration: 1820, number: "jordan@example.com", name: "Jordan Lee", direction: "Outgoing", kind: "FaceTime Audio" },
+    ],
+    backup_recordings: (a) =>
+      a.kind === "voicemail"
+        ? [
+            { id: 1, date: T0 - 50 * MIN, duration: 31, title: "Priya Shah", number: "+447700900123", deleted: false, domain: "HomeDomain", path: "x.amr", size: 48_200 },
+            { id: 2, date: T0 - 6 * DAY, duration: 12, title: "+44 7700 900999", number: "+447700900999", deleted: true, domain: "HomeDomain", path: "", size: 0 },
+          ]
+        : [
+            { id: 1, date: T0 - DAY, duration: 3725, title: "Band practice", number: "", deleted: false, domain: "d", path: "a.m4a", size: 31_400_000 },
+            { id: 2, date: T0 - 5 * DAY, duration: 95, title: "Shopping list", number: "", deleted: false, domain: "d", path: "b.m4a", size: 790_000 },
+            { id: 3, date: T0 - 20 * DAY, duration: 12, title: "New Recording 3", number: "", deleted: true, domain: "d", path: "c.m4a", size: 98_000 },
+          ],
+    backup_safari: () => ({
+      history: [
+        { id: 1, date: T0 - 20 * MIN, title: "Leeds weather forecast", url: "https://weather.example.com/leeds" },
+        { id: 2, date: T0 - 2 * 60 * MIN, title: "Climbing walls near me", url: "https://climb.example.org/walls?near=leeds" },
+        { id: 3, date: T0 - DAY, title: "Train times", url: "https://trains.example.com/" },
+      ],
+      bookmarks: [
+        { id: 1, title: "News", url: "https://news.example.com/", folder: "Favourites" },
+        { id: 2, title: "Recipes", url: "https://food.example.org/", folder: "Favourites / Cooking" },
+      ],
+      reading_list: [{ id: 3, title: "A long read about mountains", url: "https://read.example.net/mountains" }].map((b) => ({ ...b, folder: "" })),
+    }),
+    backup_notes: () => [
+      { id: 1, title: "Shopping", folder: "Notes", created: T0 - 3 * DAY, modified: T0 - 30 * MIN, text: "Shopping\nEggs\nMilk\nBread\nTomatoes", locked: false, deleted: false },
+      { id: 2, title: "Trip ideas", folder: "Travel", created: T0 - 30 * DAY, modified: T0 - 2 * DAY, text: "Trip ideas\nLake District in spring\nEdinburgh for the festival", locked: false, deleted: false },
+      { id: 3, title: "Diary", folder: "Notes", created: T0 - 40 * DAY, modified: T0 - 5 * DAY, text: "", locked: true, deleted: false },
+      { id: 4, title: "Old list", folder: "Notes", created: T0 - 60 * DAY, modified: T0 - 20 * DAY, text: "Old list\nThings to fix", locked: false, deleted: true },
+    ],
     backup_list: () => [],
     backup_conversations: () => convs,
     backup_messages: (a) => msgs[a.chat] || [],
