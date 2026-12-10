@@ -22,7 +22,9 @@
   let locked = $derived(
     scope === "media" && protectedRoots.some((d) => path.replace(/^\//, "") === d || path.replace(/^\//, "").startsWith(d + "/")),
   );
-  let crumbs = $derived(path === "/" ? [] : path.split("/").filter(Boolean));
+  // An app shares only its Documents folder; the iPad refuses access to the rest of the app.
+  let root = $derived(scope === "media" ? "/" : "/Documents");
+  let crumbs = $derived(path === root ? [] : path.slice(root.length).split("/").filter(Boolean));
   let scopeName = $derived(scope === "media" ? "Media" : (sharingApps.find((a) => `app:${a.bundle_id}` === scope)?.name ?? "App"));
 
   async function load() {
@@ -138,20 +140,20 @@
 </script>
 
 <div class="bar">
-  <select class="scope" bind:value={scope} onchange={() => goTo("/")} aria-label="Location">
+  <select class="scope" bind:value={scope} onchange={() => goTo(root)} aria-label="Location">
     <option value="media">Media</option>
     {#each sharingApps as a (a.bundle_id)}
       <option value={`app:${a.bundle_id}`}>{a.name}</option>
     {/each}
   </select>
-  <button class="btn quiet" title="Up" aria-label="Up" disabled={path === "/"} onclick={() => goTo(path.split("/").slice(0, -1).join("/"))}>
+  <button class="btn quiet" title="Up" aria-label="Up" disabled={path === root} onclick={() => goTo(path.split("/").slice(0, -1).join("/"))}>
     <ArrowUp size={16} strokeWidth={1.5} />
   </button>
   <nav class="crumbs" aria-label="Folder">
-    <button class="crumb" onclick={() => goTo("/")}>{scopeName}</button>
+    <button class="crumb" onclick={() => goTo(root)}>{scopeName}</button>
     {#each crumbs as c, i}
       <span class="t-muted">/</span>
-      <button class="crumb" onclick={() => goTo("/" + crumbs.slice(0, i + 1).join("/"))}>{c}</button>
+      <button class="crumb" onclick={() => goTo(root.replace(/\/$/, "") + "/" + crumbs.slice(0, i + 1).join("/"))}>{c}</button>
     {/each}
   </nav>
   <span class="spacer"></span>
