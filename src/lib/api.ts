@@ -1,0 +1,158 @@
+// Typed wrappers for the Rust commands, plus formatting helpers.
+
+import { invoke } from "@tauri-apps/api/core";
+
+export type DeviceSummary = {
+  udid: string;
+  name: string;
+  model: string;
+  ios_version: string;
+  connection: string;
+  paired: boolean;
+};
+
+export type Battery = {
+  level: number | null;
+  charging: boolean | null;
+  health_percent: number | null;
+  cycle_count: number | null;
+  design_capacity: number | null;
+  full_capacity: number | null;
+};
+
+export type Overview = {
+  udid: string;
+  name: string;
+  model: string;
+  product_type: string;
+  ios_version: string;
+  build: string;
+  serial: string;
+  model_number: string;
+  phone_number: string;
+  imei: string;
+  wifi_address: string;
+  bluetooth_address: string;
+  storage_total: number | null;
+  storage_free: number | null;
+  battery: Battery;
+  backup_encrypted: boolean | null;
+};
+
+export type Entry = { name: string; path: string; is_dir: boolean; size: number; modified: number };
+export type Photo = { path: string; name: string; size: number; modified: number; video: boolean };
+export type App = {
+  bundle_id: string;
+  name: string;
+  version: string;
+  app_size: number | null;
+  data_size: number | null;
+  file_sharing: boolean;
+};
+export type BackupEntry = {
+  path: string;
+  kind: "current" | "version" | "apple";
+  udid: string;
+  device_name: string;
+  model: string;
+  ios_version: string;
+  date: number;
+  encrypted: boolean | null;
+  complete: boolean;
+};
+export type BackupList = { backups: BackupEntry[]; notes: string[] };
+/** An item inside a backup. domain "@apps" and similar are groups of app folders. */
+export type BEntry = { name: string; domain: string; path: string; is_dir: boolean; size: number; modified: number };
+export type OpenedBackup = { id: string; device_name: string; encrypted: boolean; files: number };
+export type AppInfo = {
+  version: string;
+  os: string;
+  data_dir: string;
+  data_error: string | null;
+  settings_warning: string | null;
+  backup_folder: string;
+  backup_root: string;
+};
+
+export const api = {
+  appInfo: () => invoke<AppInfo>("app_info"),
+  setBackupFolder: (folder: string) => invoke<string>("set_backup_folder", { folder }),
+  cancelOp: (opId: string) => invoke<void>("cancel_op", { opId }),
+  writeTextFile: (path: string, text: string) => invoke<void>("write_text_file", { path, text }),
+
+  listDevices: () => invoke<DeviceSummary[]>("list_devices"),
+  overview: (udid: string) => invoke<Overview>("device_overview", { udid }),
+  pair: (udid: string, opId: string) => invoke<void>("pair_device", { udid, opId }),
+  unpair: (udid: string) => invoke<void>("unpair_device", { udid }),
+  rename: (udid: string, name: string) => invoke<void>("rename_device", { udid, name }),
+  power: (udid: string, action: "restart" | "shutdown") => invoke<void>("device_power", { udid, action }),
+
+  listDir: (udid: string, scope: string, path: string) => invoke<Entry[]>("list_dir", { udid, scope, path }),
+  download: (udid: string, scope: string, paths: string[], dest: string, opId: string) =>
+    invoke<string>("download_items", { udid, scope, paths, dest, opId }),
+  upload: (udid: string, scope: string, locals: string[], dest: string, opId: string) =>
+    invoke<string>("upload_items", { udid, scope, locals, dest, opId }),
+  makeFolder: (udid: string, scope: string, dir: string, name: string) =>
+    invoke<string>("make_folder", { udid, scope, dir, name }),
+  renameItem: (udid: string, scope: string, path: string, newName: string) =>
+    invoke<string>("rename_item", { udid, scope, path, newName }),
+  deleteItems: (udid: string, scope: string, paths: string[], opId: string) =>
+    invoke<string>("delete_items", { udid, scope, paths, opId }),
+  undoInfo: () => invoke<string | null>("undo_info"),
+  undoLast: (opId: string) => invoke<string>("undo_last", { opId }),
+
+  listApps: (udid: string) => invoke<App[]>("list_apps", { udid }),
+  appIcons: (udid: string, ids: string[]) => invoke<[string, string | null][]>("app_icons", { udid, ids }),
+  installApp: (udid: string, path: string, opId: string) => invoke<string>("install_app", { udid, path, opId }),
+  uninstallApp: (udid: string, bundleId: string) => invoke<void>("uninstall_app", { udid, bundleId }),
+
+  listPhotos: (udid: string, opId: string) => invoke<Photo[]>("list_photos", { udid, opId }),
+  thumbnails: (udid: string, paths: string[]) => invoke<[string, string | null][]>("photo_thumbnails", { udid, paths }),
+
+  listBackups: () => invoke<BackupList>("list_backups"),
+  backupSize: (path: string) => invoke<number>("backup_size", { path }),
+  startBackup: (udid: string, opId: string) => invoke<string>("start_backup", { udid, opId }),
+  setEncryption: (udid: string, oldPassword: string | null, newPassword: string | null, opId: string) =>
+    invoke<void>("set_backup_encryption", { udid, oldPassword, newPassword, opId }),
+  restore: (udid: string, path: string, password: string | null, opId: string) =>
+    invoke<string>("restore_backup", { udid, path, password, opId }),
+  deleteBackup: (path: string) => invoke<void>("delete_backup", { path }),
+  backupOpen: (path: string, password: string | null) => invoke<OpenedBackup>("backup_open", { path, password }),
+  backupClose: (id: string) => invoke<void>("backup_close", { id }),
+  backupList: (id: string, domain: string, dir: string) => invoke<BEntry[]>("backup_list", { id, domain, dir }),
+  backupExport: (id: string, items: [string, string][], dest: string, opId: string) =>
+    invoke<string>("backup_export", { id, items, dest, opId }),
+
+  startSyslog: (udid: string) => invoke<void>("start_syslog", { udid }),
+  stopSyslog: (udid: string) => invoke<void>("stop_syslog", { udid }),
+  exportCrashReports: (udid: string, dest: string, opId: string) =>
+    invoke<string>("export_crash_reports", { udid, dest, opId }),
+  exportIoRegistry: (udid: string, path: string) => invoke<void>("export_ioregistry", { udid, path }),
+};
+
+/** Error text from a failed command. */
+export function errText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+}
+
+export function bytes(n: number | null | undefined): string {
+  if (n == null) return "—";
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let v = n;
+  let i = 0;
+  while (v >= 1000 && i < units.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return i === 0 ? `${n} bytes` : `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+export function when(ms: number): string {
+  return ms > 0 ? dateFmt.format(new Date(ms)) : "—";
+}
+
+export const isWindows = navigator.userAgent.includes("Windows");
+export const isMac = navigator.userAgent.includes("Mac");
+export const fileManager = isMac ? "Finder" : isWindows ? "File Explorer" : "file manager";
+export const trashName = isWindows ? "Recycle Bin" : "Trash";

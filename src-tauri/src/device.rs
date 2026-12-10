@@ -1,0 +1,440 @@
+// Finds connected devices, pairs with them and reads device information.
+
+use futures::StreamExt;
+use idevice::{
+    IdeviceError, IdeviceService,
+    diagnostics_relay::DiagnosticsRelayClient,
+    lockdown::LockdownClient,
+    provider::{IdeviceProvider, UsbmuxdProvider},
+    usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection},
+};
+use plist::Value;
+use serde::Serialize;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+use tokio_util::sync::CancellationToken;
+
+pub const LABEL: &str = "iDeviceX";
+
+/// Turns a library error into a sentence the user can act on.
+pub fn friendly(e: IdeviceError) -> String {
+    match e {
+        IdeviceError::PasswordProtected => {
+            "The device is locked. Unlock it, then try again.".into()
+        }
+        IdeviceError::UserDeniedPairing => "Trust was declined on the device.".into(),
+        IdeviceError::PairingDialogResponsePending => {
+            "Tap Trust on the device, then enter the passcode.".into()
+        }
+        IdeviceError::InvalidHostID => {
+            "This device no longer trusts this computer. Pair it again from the device page.".into()
+        }
+        IdeviceError::DeviceNotFound => "The device is no longer connected.".into(),
+        other => format!("Device error: {other}"),
+    }
+}
+
+fn no_service() -> String {
+    if cfg!(target_os = "windows") {
+        "Apple Mobile Device Service is not running. Install the free \"Apple Devices\" app from the Microsoft Store (or iTunes), then open iDeviceX again.".into()
+    } else if cfg!(target_os = "linux") {
+        "usbmuxd is not running. Install the usbmuxd package (for example: sudo apt install usbmuxd), then connect the device again.".into()
+    } else {
+        "The macOS device service (usbmuxd) cannot be reached. Restart the Mac and try again."
+            .into()
+    }
+}
+
+pub async fn mux() -> Result<UsbmuxdConnection, String> {
+    UsbmuxdConnection::default().await.map_err(|_| no_service())
+}
+
+/// A connection provider for one device. USB is preferred over Wi-Fi.
+pub async fn provider(udid: &str) -> Result<UsbmuxdProvider, String> {
+    let mut m = mux().await?;
+    let devices = m.get_devices().await.map_err(friendly)?;
+    let device = devices
+        .iter()
+        .filter(|d| d.udid == udid)
+        .min_by_key(|d| !matches!(d.connection_type, Connection::Usb))
+        .ok_or_else(|| "The device is no longer connected.".to_string())?;
+    Ok(device.to_provider(UsbmuxdAddr::default(), LABEL))
+}
+
+/// Opens a lockdown session (needs pairing).
+pub async fn session(p: &UsbmuxdProvider) -> Result<LockdownClient, String> {
+    let mut ld = LockdownClient::connect(p).await.map_err(friendly)?;
+    let pf = p.get_pairing_file().await.map_err(|_| {
+        "This computer is not paired with the device yet. Select Pair on the device page."
+            .to_string()
+    })?;
+    ld.start_session(&pf).await.map_err(friendly)?;
+    Ok(ld)
+}
+
+// ---------- Plist helpers ----------
+
+pub fn s(d: &plist::Dictionary, k: &str) -> Option<String> {
+    d.get(k).and_then(|v| v.as_string()).map(str::to_string)
+}
+pub fn n(d: &plist::Dictionary, k: &str) -> Option<u64> {
+    match d.get(k)? {
+        Value::Integer(i) => i
+            .as_unsigned()
+            .or_else(|| i.as_signed().map(|x| x.max(0) as u64)),
+        Value::Real(r) => Some(*r as u64),
+        _ => None,
+    }
+}
+pub fn b(d: &plist::Dictionary, k: &str) -> Option<bool> {
+    d.get(k).and_then(|v| v.as_boolean())
+}
+/// Finds the first value with this key anywhere inside nested dictionaries.
+fn find<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
+    match v {
+        Value::Dictionary(d) => d.get(k).or_else(|| d.values().find_map(|x| find(x, k))),
+        Value::Array(a) => a.iter().find_map(|x| find(x, k)),
+        _ => None,
+    }
+}
+fn find_n(v: &Value, k: &str) -> Option<u64> {
+    match find(v, k)? {
+        Value::Integer(i) => i.as_unsigned(),
+        Value::Real(r) => Some(*r as u64),
+        _ => None,
+    }
+}
+
+// ---------- Device list ----------
+
+#[derive(Serialize, Clone, Debug)]
+pub struct DeviceSummary {
+    pub udid: String,
+    pub name: String,
+    pub model: String,
+    pub ios_version: String,
+    pub connection: String,
+    pub paired: bool,
+}
+
+pub async fn list_devices() -> Result<Vec<DeviceSummary>, String> {
+    let mut m = mux().await?;
+    let devices = m.get_devices().await.map_err(friendly)?;
+    let mut out: Vec<DeviceSummary> = Vec::new();
+    for d in &devices {
+        if out.iter().any(|x| x.udid == d.udid) {
+            continue;
+        }
+        let usb = devices
+            .iter()
+            .any(|x| x.udid == d.udid && matches!(x.connection_type, Connection::Usb));
+        let paired = m.get_pair_record(&d.udid).await.is_ok();
+        let p = d.to_provider(UsbmuxdAddr::default(), LABEL);
+        // Name, model and version can be read before pairing.
+        let (mut name, mut product, mut version) = (String::new(), String::new(), String::new());
+        if let Ok(mut ld) = LockdownClient::connect(&p).await {
+            if let Ok(Value::Dictionary(all)) = ld.get_value(None, None).await {
+                name = s(&all, "DeviceName").unwrap_or_default();
+                product = s(&all, "ProductType").unwrap_or_default();
+                version = s(&all, "ProductVersion").unwrap_or_default();
+            } else {
+                for (key, slot) in [
+                    ("DeviceName", &mut name),
+                    ("ProductType", &mut product),
+                    ("ProductVersion", &mut version),
+                ] {
+                    if let Ok(Value::String(v)) = ld.get_value(Some(key), None).await {
+                        *slot = v;
+                    }
+                }
+            }
+        }
+        out.push(DeviceSummary {
+            udid: d.udid.clone(),
+            name: if name.is_empty() {
+                "Apple device".into()
+            } else {
+                name
+            },
+            model: model_name(&product),
+            ios_version: version,
+            connection: if usb { "USB".into() } else { "Wi-Fi".into() },
+            paired,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Watches for devices being connected or removed and tells the UI.
+/// Runs on its own thread because the event stream is not `Send`.
+pub fn start_watcher(app: AppHandle) {
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            loop {
+                if let Ok(mut m) = mux().await
+                    && let Ok(mut events) = m.listen().await
+                {
+                    let _ = app.emit("devices-changed", ());
+                    while let Some(ev) = events.next().await {
+                        if ev.is_err() {
+                            break;
+                        }
+                        let _ = app.emit("devices-changed", ());
+                    }
+                }
+                let _ = app.emit("devices-changed", ());
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        });
+    });
+}
+
+// ---------- Pairing ----------
+
+pub async fn pair(udid: &str, cancel: CancellationToken) -> Result<(), String> {
+    let p = provider(udid).await?;
+    let mut m = mux().await?;
+    let buid = m.get_buid().await.map_err(friendly)?;
+    let host_id = uuid::Uuid::new_v4().to_string().to_uppercase();
+    let mut ld = LockdownClient::connect(&p).await.map_err(friendly)?;
+    // `pair` waits while the device shows the Trust dialog.
+    let record = tokio::select! {
+        r = ld.pair(host_id, buid, Some(LABEL)) => r.map_err(friendly)?,
+        _ = cancel.cancelled() => return Err(crate::ops::CANCELLED.into()),
+        _ = tokio::time::sleep(Duration::from_secs(180)) => {
+            return Err("No answer from the device. Unlock it, tap Trust, then try again.".into())
+        }
+    };
+    let bytes = record.serialize().map_err(friendly)?;
+    let mut m = mux().await?;
+    m.save_pair_record(udid, bytes).await.map_err(|e| {
+        format!("The device trusts this computer, but the pairing record could not be saved: {e}")
+    })
+}
+
+pub async fn unpair(udid: &str) -> Result<(), String> {
+    let p = provider(udid).await?;
+    if let Ok(pf) = p.get_pairing_file().await {
+        let mut ld = LockdownClient::connect(&p).await.map_err(friendly)?;
+        let _ = ld.unpair(pf.host_id.clone()).await;
+    }
+    let mut m = mux().await?;
+    m.delete_pair_record(udid).await.map_err(friendly)
+}
+
+// ---------- Overview ----------
+
+#[derive(Serialize, Default, Debug)]
+pub struct Battery {
+    pub level: Option<u64>,
+    pub charging: Option<bool>,
+    pub health_percent: Option<u64>,
+    pub cycle_count: Option<u64>,
+    pub design_capacity: Option<u64>,
+    pub full_capacity: Option<u64>,
+}
+
+#[derive(Serialize, Default, Debug)]
+pub struct Overview {
+    pub udid: String,
+    pub name: String,
+    pub model: String,
+    pub product_type: String,
+    pub ios_version: String,
+    pub build: String,
+    pub serial: String,
+    pub model_number: String,
+    pub phone_number: String,
+    pub imei: String,
+    pub wifi_address: String,
+    pub bluetooth_address: String,
+    pub storage_total: Option<u64>,
+    pub storage_free: Option<u64>,
+    pub battery: Battery,
+    pub backup_encrypted: Option<bool>,
+}
+
+pub async fn overview(udid: &str) -> Result<Overview, String> {
+    let p = provider(udid).await?;
+    let mut ld = session(&p).await?;
+    let all = match ld.get_value(None, None).await.map_err(friendly)? {
+        Value::Dictionary(d) => d,
+        _ => plist::Dictionary::new(),
+    };
+    let dict = |v: Result<Value, IdeviceError>| match v {
+        Ok(Value::Dictionary(d)) => d,
+        _ => plist::Dictionary::new(),
+    };
+    let disk = dict(ld.get_value(None, Some("com.apple.disk_usage")).await);
+    let batt = dict(ld.get_value(None, Some("com.apple.mobile.battery")).await);
+    let backup = dict(ld.get_value(None, Some("com.apple.mobile.backup")).await);
+
+    let product = s(&all, "ProductType").unwrap_or_default();
+    let mut o = Overview {
+        udid: udid.to_string(),
+        name: s(&all, "DeviceName").unwrap_or_default(),
+        model: model_name(&product),
+        product_type: product,
+        ios_version: s(&all, "ProductVersion").unwrap_or_default(),
+        build: s(&all, "BuildVersion").unwrap_or_default(),
+        serial: s(&all, "SerialNumber").unwrap_or_default(),
+        model_number: format!(
+            "{}{}",
+            s(&all, "ModelNumber").unwrap_or_default(),
+            s(&all, "RegionInfo").unwrap_or_default()
+        ),
+        phone_number: s(&all, "PhoneNumber").unwrap_or_default(),
+        imei: s(&all, "InternationalMobileEquipmentIdentity").unwrap_or_default(),
+        wifi_address: s(&all, "WiFiAddress").unwrap_or_default(),
+        bluetooth_address: s(&all, "BluetoothAddress").unwrap_or_default(),
+        storage_total: n(&disk, "TotalDiskCapacity"),
+        storage_free: n(&disk, "TotalDataAvailable").or_else(|| n(&disk, "AmountDataAvailable")),
+        battery: Battery {
+            level: n(&batt, "BatteryCurrentCapacity"),
+            charging: b(&batt, "BatteryIsCharging"),
+            ..Default::default()
+        },
+        backup_encrypted: b(&backup, "WillEncrypt"),
+    };
+
+    // Battery health comes from the power source in the I/O Registry.
+    if let Ok(mut diag) = DiagnosticsRelayClient::connect(&p).await
+        && let Ok(Some(reg)) = diag.ioregistry(None, None, Some("IOPMPowerSource")).await
+    {
+        let v = Value::Dictionary(reg);
+        let design = find_n(&v, "DesignCapacity");
+        let full =
+            find_n(&v, "NominalChargeCapacity").or_else(|| find_n(&v, "AppleRawMaxCapacity"));
+        o.battery.cycle_count = find_n(&v, "CycleCount");
+        o.battery.design_capacity = design;
+        o.battery.full_capacity = full;
+        o.battery.health_percent = find_n(&v, "MaximumCapacityPercent").or(match (full, design) {
+            (Some(f), Some(d)) if d > 0 => Some(((f * 100) / d).min(100)),
+            _ => None,
+        });
+        let _ = diag.goodbye().await;
+    }
+    Ok(o)
+}
+
+pub async fn rename(udid: &str, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name.".into());
+    }
+    let p = provider(udid).await?;
+    let mut ld = session(&p).await?;
+    ld.set_value("DeviceName", Value::String(name.to_string()), None)
+        .await
+        .map_err(friendly)
+}
+
+pub async fn power(udid: &str, action: &str) -> Result<(), String> {
+    let p = provider(udid).await?;
+    let mut diag = DiagnosticsRelayClient::connect(&p)
+        .await
+        .map_err(friendly)?;
+    match action {
+        "restart" => diag.restart().await,
+        "shutdown" => diag.shutdown().await,
+        _ => return Err("Unknown action.".into()),
+    }
+    .map_err(friendly)
+}
+
+/// The I/O Registry as an XML plist, for the Export I/O Registry tool.
+pub async fn ioregistry_xml(udid: &str) -> Result<Vec<u8>, String> {
+    let p = provider(udid).await?;
+    let mut diag = DiagnosticsRelayClient::connect(&p)
+        .await
+        .map_err(friendly)?;
+    let reg = diag
+        .ioregistry(Some("IODeviceTree"), None, None)
+        .await
+        .map_err(friendly)?
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    plist::to_writer_xml(&mut out, &Value::Dictionary(reg)).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Marketing name for a product type such as "iPhone15,2". Unknown types are shown as they are.
+pub fn model_name(product: &str) -> String {
+    let name = match product {
+        "iPhone10,1" | "iPhone10,4" => "iPhone 8",
+        "iPhone10,2" | "iPhone10,5" => "iPhone 8 Plus",
+        "iPhone10,3" | "iPhone10,6" => "iPhone X",
+        "iPhone11,2" => "iPhone XS",
+        "iPhone11,4" | "iPhone11,6" => "iPhone XS Max",
+        "iPhone11,8" => "iPhone XR",
+        "iPhone12,1" => "iPhone 11",
+        "iPhone12,3" => "iPhone 11 Pro",
+        "iPhone12,5" => "iPhone 11 Pro Max",
+        "iPhone12,8" => "iPhone SE (2nd generation)",
+        "iPhone13,1" => "iPhone 12 mini",
+        "iPhone13,2" => "iPhone 12",
+        "iPhone13,3" => "iPhone 12 Pro",
+        "iPhone13,4" => "iPhone 12 Pro Max",
+        "iPhone14,4" => "iPhone 13 mini",
+        "iPhone14,5" => "iPhone 13",
+        "iPhone14,2" => "iPhone 13 Pro",
+        "iPhone14,3" => "iPhone 13 Pro Max",
+        "iPhone14,6" => "iPhone SE (3rd generation)",
+        "iPhone14,7" => "iPhone 14",
+        "iPhone14,8" => "iPhone 14 Plus",
+        "iPhone15,2" => "iPhone 14 Pro",
+        "iPhone15,3" => "iPhone 14 Pro Max",
+        "iPhone15,4" => "iPhone 15",
+        "iPhone15,5" => "iPhone 15 Plus",
+        "iPhone16,1" => "iPhone 15 Pro",
+        "iPhone16,2" => "iPhone 15 Pro Max",
+        "iPhone17,3" => "iPhone 16",
+        "iPhone17,4" => "iPhone 16 Plus",
+        "iPhone17,1" => "iPhone 16 Pro",
+        "iPhone17,2" => "iPhone 16 Pro Max",
+        "iPhone17,5" => "iPhone 16e",
+        _ => "",
+    };
+    if !name.is_empty() {
+        name.to_string()
+    } else if product.is_empty() {
+        "Unknown model".into()
+    } else {
+        product.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_names() {
+        assert_eq!(model_name("iPhone15,2"), "iPhone 14 Pro");
+        assert_eq!(model_name("iPad99,9"), "iPad99,9");
+        assert_eq!(model_name(""), "Unknown model");
+    }
+
+    #[test]
+    fn find_nested_values() {
+        let v = plist::Value::Dictionary(
+            [(
+                "Root".to_string(),
+                plist::Value::Dictionary(
+                    [("CycleCount".to_string(), plist::Value::Integer(42.into()))]
+                        .into_iter()
+                        .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(find_n(&v, "CycleCount"), Some(42));
+        assert_eq!(find_n(&v, "Missing"), None);
+    }
+}

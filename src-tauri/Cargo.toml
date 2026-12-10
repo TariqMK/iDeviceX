@@ -1,0 +1,71 @@
+[package]
+name = "idevicex"
+version = "0.0.0"
+description = "Open-source manager for iPhone and iPad"
+authors = ["iDeviceX contributors"]
+license = "GPL-3.0-or-later"
+edition = "2024"
+
+[lib]
+# The `_lib` suffix keeps the library name apart from the binary name (needed on Windows).
+name = "idevicex_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# `ring` instead of the default `aws-lc`: no CMake or NASM needed on Windows.
+idevice = { version = "=0.1.68", default-features = false, features = [
+    "ring",
+    "usbmuxd",
+    "pair",
+    "afc",
+    "house_arrest",
+    "installation_proxy",
+    "diagnostics_relay",
+    "syslog_relay",
+    "crashreportcopymobile",
+    "mobilebackup2",
+    "springboardservices",
+] }
+plist = "1.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "sync", "time", "io-util"] }
+tokio-util = "0.7"
+futures = "0.3"
+chrono = { version = "0.4", features = ["serde"] }
+trash = "5.4"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+rusqlite = { version = "0.37", features = ["bundled", "serialize"] }
+sha1 = "0.10"
+sha2 = "0.10"
+pbkdf2 = "0.12"
+aes = "0.8"
+aes-kw = { version = "0.2", features = ["alloc"] }
+cbc = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+# Unlocking an encrypted backup runs millions of hash rounds: keep the crypto fast in debug builds too.
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3

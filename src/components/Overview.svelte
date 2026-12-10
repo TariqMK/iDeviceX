@@ -1,0 +1,224 @@
+<!-- Device overview: storage and battery gauges, device details and export of the details. -->
+<script lang="ts">
+  import { save } from "@tauri-apps/plugin-dialog";
+  import { FileText, Pencil, RefreshCw } from "@lucide/svelte";
+  import { api, bytes, errText, type Overview } from "../lib/api";
+  import { ui } from "../lib/ui.svelte";
+
+  let { udid, onChanged }: { udid: string; onChanged: () => void } = $props();
+  let o = $state<Overview | null>(null);
+  let error = $state("");
+  let loading = $state(true);
+
+  async function load() {
+    loading = true;
+    try {
+      o = await api.overview(udid);
+      error = "";
+    } catch (e) {
+      error = errText(e);
+    }
+    loading = false;
+  }
+  load();
+
+  let used = $derived(o?.storage_total != null && o.storage_free != null ? o.storage_total - o.storage_free : null);
+  let usedPct = $derived(o?.storage_total && used != null ? (used / o.storage_total) * 100 : 0);
+
+  let rows = $derived(
+    o
+      ? ([
+          ["Model", `${o.model} (${o.product_type})`],
+          ["iOS", `${o.ios_version} (${o.build})`],
+          ["Serial number", o.serial],
+          ["Model number", o.model_number],
+          ["Phone number", o.phone_number],
+          ["IMEI", o.imei],
+          ["Wi-Fi address", o.wifi_address],
+          ["Bluetooth address", o.bluetooth_address],
+          ["Device ID (UDID)", o.udid],
+          ["Backup encryption", o.backup_encrypted == null ? "" : o.backup_encrypted ? "On" : "Off"],
+        ].filter(([, v]) => v) as [string, string][])
+      : [],
+  );
+
+  async function rename() {
+    if (!o) return;
+    const v = await ui.ask({ title: "Rename device", fields: [{ key: "name", label: "Name", value: o.name }], confirm: "Rename" });
+    if (!v) return;
+    try {
+      await api.rename(udid, v.name);
+      await load();
+      onChanged();
+    } catch (e) {
+      ui.tell("Could not rename", errText(e));
+    }
+  }
+
+  async function exportInfo() {
+    if (!o) return;
+    const path = await save({ defaultPath: `${o.name} info.txt`, filters: [{ name: "Text", extensions: ["txt"] }] });
+    if (!path) return;
+    const lines = [`${o.name}`, ...rows.map(([k, v]) => `${k}: ${v}`)];
+    lines.push(`Storage: ${bytes(used)} used of ${bytes(o.storage_total)}`);
+    const b = o.battery;
+    if (b.health_percent != null) lines.push(`Battery health: ${b.health_percent}%`);
+    if (b.cycle_count != null) lines.push(`Battery cycles: ${b.cycle_count}`);
+    try {
+      await api.writeTextFile(path, lines.join("\n") + "\n");
+    } catch (e) {
+      ui.tell("Could not save", errText(e));
+    }
+  }
+</script>
+
+{#if error}
+  <p class="notice bad">{error}</p>
+  <button class="btn" style="margin-top: 12px" onclick={load}><RefreshCw size={16} strokeWidth={1.5} />Try again</button>
+{:else if !o}
+  <p class="t-2">Reading the device…</p>
+{:else}
+  <div class="grid">
+    <section class="card plate">
+      <div class="plate-head">
+        <div>
+          <h2 class="name">{o.name}</h2>
+          <p class="t-2">{o.model}</p>
+        </div>
+        <button class="btn quiet" onclick={rename}><Pencil size={16} strokeWidth={1.5} />Rename</button>
+      </div>
+
+      <div class="gauge-label">
+        <span>Storage</span>
+        <span class="num t-2">{bytes(used)} used of {bytes(o.storage_total)}</span>
+      </div>
+      <div class="meter" role="meter" aria-valuenow={Math.round(usedPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Storage used">
+        <span style:width="{usedPct}%"></span>
+      </div>
+      <p class="mono t-muted">{bytes(o.storage_free)} free</p>
+    </section>
+
+    <section class="card battery">
+      <div class="gauge-label"><span>Battery health</span></div>
+      <div class="big num">
+        {o.battery.health_percent != null ? `${o.battery.health_percent}%` : "—"}
+      </div>
+      <dl>
+        <div><dt>Charge</dt><dd class="num">{o.battery.level != null ? `${o.battery.level}%` : "—"}{o.battery.charging ? ", charging" : ""}</dd></div>
+        <div><dt>Charge cycles</dt><dd class="num">{o.battery.cycle_count ?? "—"}</dd></div>
+        <div>
+          <dt>Capacity</dt>
+          <dd class="num">
+            {o.battery.full_capacity != null && o.battery.design_capacity != null
+              ? `${o.battery.full_capacity} of ${o.battery.design_capacity} mAh`
+              : "—"}
+          </dd>
+        </div>
+      </dl>
+    </section>
+  </div>
+
+  <section class="details">
+    <div class="details-head">
+      <h2 class="section-title">Details</h2>
+      <span class="spacer"></span>
+      <button class="btn quiet" onclick={load} disabled={loading}><RefreshCw size={16} strokeWidth={1.5} />Refresh</button>
+      <button class="btn quiet" onclick={exportInfo}><FileText size={16} strokeWidth={1.5} />Export as text</button>
+    </div>
+    <div class="card">
+      <table class="list">
+        <tbody>
+          {#each rows as [k, v]}
+            <tr><td class="t-2 key">{k}</td><td class="mono val">{v}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{/if}
+
+<style>
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);
+    gap: 16px;
+  }
+  .plate,
+  .battery {
+    padding: 24px;
+  }
+  .plate-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    margin-bottom: 32px;
+  }
+  .name {
+    font-size: 20px;
+    line-height: 28px;
+    font-weight: 500;
+  }
+  .gauge-label {
+    display: flex;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  /* The moment: a machined storage meter with a fine scale. */
+  .meter {
+    position: relative;
+    height: 20px;
+    border-radius: 6px;
+    background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1px), var(--line-strong) calc(10% - 1px) 10%), var(--raised);
+    box-shadow: inset 0 0 0 1px var(--line);
+    overflow: hidden;
+    margin-bottom: 8px;
+  }
+  .meter span {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: var(--accent);
+    border-radius: 6px 0 0 6px;
+    transition: width 500ms var(--ease);
+  }
+  .big {
+    font-size: 32px;
+    line-height: 40px;
+    font-weight: 500;
+    margin-bottom: 16px;
+  }
+  dl {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  dl div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  dt {
+    color: var(--text-2);
+  }
+  dd {
+    margin: 0;
+  }
+  .details {
+    margin-top: 32px;
+  }
+  .details-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  .details-head .section-title {
+    margin: 0;
+  }
+  .key {
+    width: 200px;
+  }
+  .val {
+    user-select: text;
+  }
+</style>

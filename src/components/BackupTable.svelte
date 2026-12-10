@@ -1,0 +1,143 @@
+<!-- Table of backups with Open, Show in folder, Restore and Delete (to the Trash). -->
+<script lang="ts">
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
+  import { FolderOpen, FolderSearch, Lock, RotateCcw, Trash2 } from "@lucide/svelte";
+  import { api, bytes, errText, fileManager, trashName, when, type BackupEntry, type DeviceSummary } from "../lib/api";
+  import { ui } from "../lib/ui.svelte";
+
+  let {
+    backups,
+    devices,
+    onChanged,
+    showDevice = true,
+  }: { backups: BackupEntry[]; devices: DeviceSummary[]; onChanged: () => void; showDevice?: boolean } = $props();
+
+  let sizes = $state<Record<string, number>>({});
+
+  // Sizes are read one at a time in the background, as large backups take a moment.
+  $effect(() => {
+    const todo = backups.map((b) => b.path).filter((p) => !(p in sizes));
+    let stop = false;
+    (async () => {
+      for (const p of todo) {
+        if (stop) return;
+        try {
+          sizes[p] = await api.backupSize(p);
+        } catch {
+          /* size stays unknown */
+        }
+      }
+    })();
+    return () => {
+      stop = true;
+    };
+  });
+
+  function kindLabel(b: BackupEntry) {
+    if (b.kind === "current") return b.complete ? "Latest" : "Latest (incomplete)";
+    if (b.kind === "version") return "Version";
+    return "Finder / Apple Devices";
+  }
+
+  async function restore(b: BackupEntry) {
+    const paired = devices.filter((d) => d.paired);
+    if (!paired.length) return ui.tell("No device to restore to", "Connect and pair the device you want to restore, then try again.");
+    let target = paired.find((d) => d.udid.toLowerCase() === b.udid.toLowerCase()) ?? paired[0];
+    if (paired.length > 1) {
+      const v = await ui.ask({
+        title: "Restore to which device?",
+        body: paired.map((d, i) => `${i + 1}. ${d.name} (${d.model})`).join("\n"),
+        fields: [{ key: "n", label: "Device number", value: String(paired.indexOf(target) + 1) }],
+        confirm: "Next",
+      });
+      if (!v) return;
+      const pick = paired[Number(v.n) - 1];
+      if (!pick) return ui.tell("Unknown device", "Enter one of the numbers shown.");
+      target = pick;
+    }
+    const fields = b.encrypted ? [{ key: "pw", label: "Backup password", type: "password" as const }] : [];
+    const v = await ui.ask({
+      title: `Restore ${target.name}?`,
+      body: `All content and settings on ${target.name} are replaced with the backup of ${b.device_name} from ${when(b.date)}. Turn off Find My on the device first. The backup itself is not changed.`,
+      fields,
+      confirm: "Restore",
+      danger: true,
+    });
+    if (!v) return;
+    await ui.run(`Restore ${target.name}`, (id) => api.restore(target.udid, b.path, v.pw ?? null, id));
+  }
+
+  async function remove(b: BackupEntry) {
+    const yes = await ui.confirm({
+      title: `Move this backup to the ${trashName}?`,
+      body: `${b.device_name}, ${when(b.date)}. You can put it back from the ${trashName} until you empty it.`,
+      confirm: `Move to ${trashName}`,
+      danger: true,
+    });
+    if (!yes) return;
+    try {
+      await api.deleteBackup(b.path);
+      onChanged();
+    } catch (e) {
+      ui.tell("Could not delete", errText(e));
+    }
+  }
+</script>
+
+<div class="card">
+  {#if !backups.length}
+    <p class="empty">No backups yet.</p>
+  {:else}
+    <table class="list">
+      <thead>
+        <tr>
+          {#if showDevice}<th>Device</th>{/if}
+          <th>Date</th><th>Type</th><th>iOS</th><th class="right">Size</th><th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {#each backups as b (b.path)}
+          <tr>
+            {#if showDevice}
+              <td>{b.device_name}<span class="t-muted">{b.model ? ` · ${b.model}` : ""}</span></td>
+            {/if}
+            <td class="num">
+              {when(b.date)}
+              {#if b.encrypted}<span class="lock" title="Encrypted"><Lock size={14} strokeWidth={1.5} /></span>{/if}
+            </td>
+            <td class="t-2">{kindLabel(b)}</td>
+            <td class="mono t-2">{b.ios_version}</td>
+            <td class="right mono t-2">{b.path in sizes ? bytes(sizes[b.path]) : "…"}</td>
+            <td class="right actions">
+              <button class="btn quiet" title={`Show in ${fileManager}`} aria-label={`Show in ${fileManager}`} onclick={() => revealItemInDir(b.path)}>
+                <FolderSearch size={16} strokeWidth={1.5} />
+              </button>
+              <button class="btn quiet" onclick={() => (ui.browse = b)}><FolderOpen size={16} strokeWidth={1.5} />Open</button>
+              <button class="btn quiet" onclick={() => restore(b)}><RotateCcw size={16} strokeWidth={1.5} />Restore</button>
+              <button class="btn quiet" title={`Move to ${trashName}`} aria-label={`Move to ${trashName}`} onclick={() => remove(b)}>
+                <Trash2 size={16} strokeWidth={1.5} />
+              </button>
+            </td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  {/if}
+</div>
+<p class="t-muted foot">Versions share unchanged files, so their sizes overlap. Restore and delete never change other versions.</p>
+
+<style>
+  .lock {
+    display: inline-flex;
+    vertical-align: -2px;
+    margin-left: 6px;
+    color: var(--muted);
+  }
+  .actions {
+    width: 1%;
+  }
+  .foot {
+    font-size: 12px;
+    margin-top: 8px;
+  }
+</style>

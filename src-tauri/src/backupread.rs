@@ -1,0 +1,1162 @@
+// Reads local backups (iOS 10.2 and later): unlocks encrypted ones with the user's password,
+// lists their files and copies files out. Never writes to the backup. The file list
+// (Manifest.db) is decrypted into memory only, never to disk.
+
+use aes::cipher::{BlockDecryptMut, KeyIvInit, generic_array::GenericArray};
+use aes_kw::KekAes256;
+use plist::Value;
+use rusqlite::{Connection, MAIN_DB, params};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+
+use crate::files::unique_local;
+use crate::ops::CANCELLED;
+
+type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
+
+pub const PASSWORD_NEEDED: &str = "This backup is encrypted. Enter its password.";
+pub const WRONG_PASSWORD: &str =
+    "Wrong password. Enter the password that was set when backup encryption was turned on.";
+
+const CHUNK: usize = 1024 * 1024;
+
+// ---------- Keybag ----------
+
+/// One class key record from the backup keybag.
+struct ClassRecord {
+    class: u32,
+    wrap: u32,
+    wpky: Vec<u8>,
+}
+
+struct Keybag {
+    salt: Vec<u8>,
+    iter: u32,
+    dpsl: Option<Vec<u8>>,
+    dpic: u32,
+    classes: Vec<ClassRecord>,
+}
+
+fn be_u32(v: &[u8]) -> u32 {
+    v.iter().take(4).fold(0, |a, b| (a << 8) | *b as u32)
+}
+
+fn le_u32(v: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(v.get(..4)?.try_into().ok()?))
+}
+
+/// Parses the keybag: 4-byte tag, 4-byte big-endian length, value. The first UUID belongs to the
+/// keybag itself; each later UUID starts a class key record.
+fn parse_keybag(blob: &[u8]) -> Result<Keybag, String> {
+    let damaged = || "The backup's key list is damaged.".to_string();
+    let mut header: HashMap<[u8; 4], Vec<u8>> = HashMap::new();
+    let mut records: Vec<HashMap<[u8; 4], Vec<u8>>> = Vec::new();
+    let mut seen_uuid = false;
+    let mut i = 0;
+    while i + 8 <= blob.len() {
+        let tag: [u8; 4] = blob[i..i + 4].try_into().unwrap();
+        let len = be_u32(&blob[i + 4..i + 8]) as usize;
+        let val = blob.get(i + 8..i + 8 + len).ok_or_else(damaged)?.to_vec();
+        i += 8 + len;
+        if &tag == b"UUID" {
+            if !seen_uuid {
+                seen_uuid = true;
+                header.insert(tag, val);
+            } else {
+                records.push(HashMap::from([(tag, val)]));
+            }
+        } else if let Some(r) = records.last_mut() {
+            r.insert(tag, val);
+        } else {
+            header.insert(tag, val);
+        }
+    }
+    let get = |k: &[u8; 4]| header.get(k).cloned().ok_or_else(damaged);
+    let classes = records
+        .into_iter()
+        .filter_map(|r| {
+            Some(ClassRecord {
+                class: be_u32(r.get(b"CLAS")?),
+                wrap: be_u32(r.get(b"WRAP")?),
+                wpky: r.get(b"WPKY")?.clone(),
+            })
+        })
+        .collect::<Vec<_>>();
+    if classes.is_empty() {
+        return Err(damaged());
+    }
+    Ok(Keybag {
+        salt: get(b"SALT")?,
+        iter: be_u32(&get(b"ITER")?),
+        dpsl: header.get(b"DPSL").cloned(),
+        dpic: header.get(b"DPIC").map(|v| be_u32(v)).unwrap_or(0),
+        classes,
+    })
+}
+
+/// The key that unwraps the class keys: PBKDF2-SHA256 (iOS 10.2+), then PBKDF2-SHA1.
+fn passcode_key(kb: &Keybag, password: &str) -> [u8; 32] {
+    let mut key = [0u8; 32];
+    match &kb.dpsl {
+        Some(dpsl) if kb.dpic > 0 => {
+            let mut first = [0u8; 32];
+            pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password.as_bytes(), dpsl, kb.dpic, &mut first);
+            pbkdf2::pbkdf2_hmac::<sha1::Sha1>(&first, &kb.salt, kb.iter, &mut key);
+        }
+        _ => pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password.as_bytes(), &kb.salt, kb.iter, &mut key),
+    }
+    key
+}
+
+fn unwrap_key(kek: &[u8], wrapped: &[u8]) -> Option<Vec<u8>> {
+    let kek: [u8; 32] = kek.try_into().ok()?;
+    KekAes256::from(kek).unwrap_vec(wrapped).ok()
+}
+
+/// Unlocks every class key the password protects. A wrong password fails the key unwrap check.
+fn unlock(kb: &Keybag, password: &str) -> Result<HashMap<u32, Vec<u8>>, String> {
+    let pk = passcode_key(kb, password);
+    let mut keys = HashMap::new();
+    for c in kb.classes.iter().filter(|c| c.wrap & 2 != 0) {
+        let k = unwrap_key(&pk, &c.wpky).ok_or(WRONG_PASSWORD)?;
+        keys.insert(c.class, k);
+    }
+    if keys.is_empty() {
+        return Err("This backup's keys cannot be unlocked with a password.".into());
+    }
+    Ok(keys)
+}
+
+/// Decrypts AES-256-CBC with a zero IV, in place. The length must be a multiple of 16.
+fn cbc_decrypt(dec: &mut Aes256CbcDec, buf: &mut [u8]) {
+    for block in buf.as_chunks_mut::<16>().0 {
+        dec.decrypt_block_mut(GenericArray::from_mut_slice(block));
+    }
+}
+
+fn new_dec(key: &[u8]) -> Result<Aes256CbcDec, String> {
+    Aes256CbcDec::new_from_slices(key, &[0u8; 16])
+        .map_err(|_| "A file key in the backup is damaged.".to_string())
+}
+
+// ---------- File records ----------
+
+/// One file to copy: (domain, relativePath, path below the item's folder, record).
+type Job = (String, String, PathBuf, Meta);
+
+#[derive(Default, Clone)]
+struct Meta {
+    size: u64,
+    modified_ms: i64,
+    key: Option<Vec<u8>>,
+}
+
+/// Reads the NSKeyedArchiver record stored for each file in Manifest.db.
+fn parse_meta(blob: &[u8]) -> Meta {
+    let Ok(v) = Value::from_reader(std::io::Cursor::new(blob)) else {
+        return Meta::default();
+    };
+    let Some(d) = v.as_dictionary() else {
+        return Meta::default();
+    };
+    let objects = d.get("$objects").and_then(|o| o.as_array());
+    let deref = |v: &Value| -> Option<Value> {
+        match v {
+            Value::Uid(u) => objects?.get(u.get() as usize).cloned(),
+            other => Some(other.clone()),
+        }
+    };
+    let root = d
+        .get("$top")
+        .and_then(|t| t.as_dictionary())
+        .and_then(|t| t.get("root"))
+        .and_then(deref);
+    let Some(root) = root.as_ref().and_then(|r| r.as_dictionary()) else {
+        return Meta::default();
+    };
+    let int = |k: &str| {
+        root.get(k).and_then(|v| {
+            v.as_signed_integer()
+                .or(v.as_unsigned_integer().map(|u| u as i64))
+        })
+    };
+    let key = root
+        .get("EncryptionKey")
+        .and_then(deref)
+        .and_then(|k| match k {
+            Value::Data(d) => Some(d),
+            Value::Dictionary(d) => d
+                .get("NS.data")
+                .and_then(|x| x.as_data())
+                .map(|x| x.to_vec()),
+            _ => None,
+        });
+    Meta {
+        size: int("Size").unwrap_or(0).max(0) as u64,
+        modified_ms: int("LastModified").unwrap_or(0) * 1000,
+        key,
+    }
+}
+
+// ---------- Names ----------
+
+/// "CameraRollDomain" becomes "Camera Roll".
+fn friendly(domain: &str) -> String {
+    let base = domain.strip_suffix("Domain").unwrap_or(domain);
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for c in base.chars() {
+        if c.is_uppercase() && prev_lower {
+            out.push(' ');
+        }
+        prev_lower = c.is_lowercase();
+        out.push(c);
+    }
+    out
+}
+
+/// Domain groups shown as one folder at the top level: (key, label, domain prefix).
+const GROUPS: [(&str, &str, &str); 5] = [
+    ("@groups", "App groups", "AppDomainGroup-"),
+    ("@plugins", "App extensions", "AppDomainPlugin-"),
+    ("@apps", "Apps", "AppDomain-"),
+    ("@shared", "System containers", "SysSharedContainerDomain-"),
+    ("@sys", "System containers", "SysContainerDomain-"),
+];
+
+fn group_of(domain: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    GROUPS
+        .iter()
+        .copied()
+        .find(|(_, _, p)| domain.starts_with(p))
+}
+
+/// The folder name a domain gets: the app's bundle ID inside a group, otherwise a friendly name.
+fn domain_name(domain: &str) -> String {
+    match group_of(domain) {
+        Some((_, _, p)) => domain[p.len()..].to_string(),
+        None => friendly(domain),
+    }
+}
+
+/// Makes a name from the backup safe as one file or folder name on any system.
+pub fn safe_name(s: &str) -> String {
+    let mapped: String = s
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = mapped.trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        return "_".into();
+    }
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Turns a path inside the backup into a safe relative path on the computer.
+fn safe_rel(path: &str) -> PathBuf {
+    path.split('/')
+        .filter(|c| !c.is_empty())
+        .map(safe_name)
+        .collect()
+}
+
+// ---------- Session ----------
+
+#[derive(Serialize, Clone, Debug)]
+pub struct BEntry {
+    pub name: String,
+    pub domain: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified: i64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct OpenInfo {
+    pub id: String,
+    pub device_name: String,
+    pub encrypted: bool,
+    pub files: u64,
+}
+
+/// An open backup: its file list in memory and, for encrypted backups, the unlocked class keys.
+pub struct Session {
+    root: PathBuf,
+    db: Mutex<Connection>,
+    keys: Option<HashMap<u32, Vec<u8>>>,
+    pub device_name: String,
+    pub encrypted: bool,
+}
+
+fn read_plist(path: &Path) -> Option<plist::Dictionary> {
+    Value::from_file(path).ok()?.into_dictionary()
+}
+
+impl Session {
+    pub fn open(root: &Path, password: Option<&str>) -> Result<Session, String> {
+        let Some(manifest) = read_plist(&root.join("Manifest.plist")) else {
+            if root.join("Manifest.mbdb").exists() {
+                return Err("This backup is from iOS 10.1 or earlier. iDeviceX reads backups from iOS 10.2 and later.".into());
+            }
+            return Err("This backup has no readable Manifest.plist. It may be incomplete.".into());
+        };
+        let device_name = read_plist(&root.join("Info.plist"))
+            .and_then(|i| {
+                i.get("Device Name")
+                    .and_then(|v| v.as_string())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| "Unknown device".into());
+        let encrypted = manifest
+            .get("IsEncrypted")
+            .and_then(|v| v.as_boolean())
+            .unwrap_or(false);
+
+        let mut data = std::fs::read(root.join("Manifest.db"))
+            .map_err(|e| format!("Could not read the backup's file list (Manifest.db): {e}"))?;
+        let keys = if encrypted {
+            let password = password.filter(|p| !p.is_empty()).ok_or(PASSWORD_NEEDED)?;
+            let bag = manifest
+                .get("BackupKeyBag")
+                .and_then(|v| v.as_data())
+                .ok_or("The backup has no key list.")?;
+            let keys = unlock(&parse_keybag(bag)?, password)?;
+            let mk = manifest
+                .get("ManifestKey")
+                .and_then(|v| v.as_data())
+                .ok_or("The backup has no file list key.")?;
+            let class = le_u32(mk).ok_or("The file list key is damaged.")?;
+            let class_key = keys.get(&class).ok_or("The file list key is damaged.")?;
+            let key = unwrap_key(class_key, &mk[4..]).ok_or("The file list key is damaged.")?;
+            if data.len() % 16 != 0 {
+                return Err("The backup's file list is damaged.".into());
+            }
+            cbc_decrypt(&mut new_dec(&key)?, &mut data);
+            // A file whose size is a multiple of 16 gets one full block of padding.
+            if data.len() >= 16 && data[data.len() - 16..].iter().all(|b| *b == 16) {
+                data.truncate(data.len() - 16);
+            }
+            Some(keys)
+        } else {
+            None
+        };
+        if !data.starts_with(b"SQLite format 3\0") {
+            return Err("The backup's file list is damaged.".into());
+        }
+        let mut db = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        let len = data.len();
+        db.deserialize_read_exact(MAIN_DB, &data[..], len, true)
+            .map_err(|e| format!("Could not open the backup's file list: {e}"))?;
+        Ok(Session {
+            root: root.to_path_buf(),
+            db: Mutex::new(db),
+            keys,
+            device_name,
+            encrypted,
+        })
+    }
+
+    pub fn file_count(&self) -> u64 {
+        self.db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM Files WHERE flags = 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0) as u64
+    }
+
+    fn domains(&self) -> Result<Vec<String>, String> {
+        let db = self.db.lock().unwrap();
+        let mut st = db
+            .prepare("SELECT DISTINCT domain FROM Files")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    /// Rows in a domain at `path` or below it: (relativePath, flags, record).
+    fn rows_under(&self, domain: &str, path: &str) -> Result<Vec<(String, i64, Vec<u8>)>, String> {
+        let db = self.db.lock().unwrap();
+        let mut st = db
+            .prepare(
+                "SELECT relativePath, flags, file FROM Files WHERE domain = ?1 AND (?2 = '' OR relativePath = ?2 OR substr(relativePath, 1, length(?2) + 1) = ?2 || '/')",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map(params![domain, path], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?.unwrap_or_default(),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    /// Lists one level. domain "" lists the top level; a group key ("@apps") lists its domains;
+    /// otherwise the children of `dir` in that domain.
+    pub fn list(&self, domain: &str, dir: &str) -> Result<Vec<BEntry>, String> {
+        let folder = |name: String, domain: String| BEntry {
+            name,
+            domain,
+            path: String::new(),
+            is_dir: true,
+            size: 0,
+            modified: 0,
+        };
+        let mut out: Vec<BEntry> = Vec::new();
+        if domain.is_empty() {
+            let mut seen = Vec::new();
+            for d in self.domains()? {
+                match group_of(&d) {
+                    Some((key, label, _)) => {
+                        let key = if key == "@shared" { "@sys" } else { key };
+                        if !seen.contains(&key) {
+                            seen.push(key);
+                            out.push(folder(label.into(), key.into()));
+                        }
+                    }
+                    None => out.push(folder(friendly(&d), d)),
+                }
+            }
+        } else if domain.starts_with('@') {
+            for d in self.domains()? {
+                let key = group_of(&d).map(|(k, _, _)| if k == "@shared" { "@sys" } else { k });
+                if key == Some(domain) {
+                    out.push(folder(domain_name(&d), d));
+                }
+            }
+        } else {
+            let prefix = if dir.is_empty() {
+                String::new()
+            } else {
+                format!("{dir}/")
+            };
+            let mut kids: BTreeMap<String, BEntry> = BTreeMap::new();
+            for (rp, flags, blob) in self.rows_under(domain, dir)? {
+                let Some(rest) = rp.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if rest.is_empty() {
+                    continue;
+                }
+                match rest.split_once('/') {
+                    Some((first, _)) => {
+                        kids.entry(first.to_string()).or_insert_with(|| BEntry {
+                            name: first.into(),
+                            domain: domain.into(),
+                            path: format!("{prefix}{first}"),
+                            is_dir: true,
+                            size: 0,
+                            modified: 0,
+                        });
+                    }
+                    None if flags == 1 || flags == 2 => {
+                        let m = parse_meta(&blob);
+                        kids.insert(
+                            rest.to_string(),
+                            BEntry {
+                                name: rest.into(),
+                                domain: domain.into(),
+                                path: rp.clone(),
+                                is_dir: flags == 2,
+                                size: if flags == 1 { m.size } else { 0 },
+                                modified: m.modified_ms,
+                            },
+                        );
+                    }
+                    None => {} // Links are skipped.
+                }
+            }
+            out = kids.into_values().collect();
+        }
+        out.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(out)
+    }
+
+    /// Every file to copy for one selected item: (domain, relativePath, path on the computer below
+    /// the item's folder, record).
+    fn plan(&self, domain: &str, path: &str) -> Result<(String, Vec<Job>), String> {
+        let mut files = Vec::new();
+        if domain.starts_with('@') {
+            let label = GROUPS
+                .iter()
+                .find(|g| g.0 == domain)
+                .map(|g| g.1)
+                .unwrap_or("Domains");
+            for d in self.domains()? {
+                let key = group_of(&d).map(|(k, _, _)| if k == "@shared" { "@sys" } else { k });
+                if key == Some(domain) {
+                    let (top, inner) = self.plan(&d, "")?;
+                    files.extend(
+                        inner
+                            .into_iter()
+                            .map(|(d, p, rel, m)| (d, p, Path::new(&safe_name(&top)).join(rel), m)),
+                    );
+                }
+            }
+            return Ok((label.into(), files));
+        }
+        let top = if path.is_empty() {
+            domain_name(domain)
+        } else {
+            path.rsplit('/').next().unwrap_or(path).to_string()
+        };
+        for (rp, flags, blob) in self.rows_under(domain, path)? {
+            if flags != 1 {
+                continue;
+            }
+            let rel = if rp == path {
+                PathBuf::new()
+            } else {
+                safe_rel(&rp[if path.is_empty() { 0 } else { path.len() + 1 }..])
+            };
+            files.push((domain.to_string(), rp, rel, parse_meta(&blob)));
+        }
+        Ok((top, files))
+    }
+
+    /// Copies the selected items into `dest`, decrypting as needed. Never overwrites: names that
+    /// already exist get " (2)" and so on. Returns (files copied, bytes, files missing from the backup).
+    pub fn export(
+        &self,
+        items: &[(String, String)],
+        dest: &Path,
+        cancel: &CancellationToken,
+        progress: &dyn Fn(u64, u64, &str),
+    ) -> Result<(u64, u64, u64), String> {
+        let mut jobs: Vec<(PathBuf, String, String, Meta)> = Vec::new();
+        for (domain, path) in items {
+            let (top, files) = self.plan(domain, path)?;
+            let top_dir = unique_local(dest, &safe_name(&top));
+            for (d, rp, rel, m) in files {
+                // A single selected file has an empty relative path: it is saved as `top` itself.
+                let target = if rel.as_os_str().is_empty() {
+                    top_dir.clone()
+                } else {
+                    top_dir.join(rel)
+                };
+                jobs.push((target, d, rp, m));
+            }
+        }
+        let total: u64 = jobs.iter().map(|j| j.3.size).sum();
+        let (mut done, mut copied, mut missing) = (0u64, 0u64, 0u64);
+        for (target, domain, rp, meta) in jobs {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
+            let name = rp.rsplit('/').next().unwrap_or(&rp).to_string();
+            progress(done, total, &name);
+            let id = file_id(&domain, &rp);
+            let src = self.root.join(&id[..2]).join(&id);
+            if !src.exists() {
+                missing += 1;
+                continue;
+            }
+            let parent = target.parent().unwrap_or(dest);
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+            let file_name = target
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "_".into());
+            let target = unique_local(parent, &file_name);
+            let part = target.with_file_name(format!("{file_name}.idevicex-part"));
+            let r = self.copy_one(&src, &part, &meta, cancel, &mut |n| {
+                done += n;
+                progress(done, total, &name);
+            });
+            if let Err(e) = r {
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
+            std::fs::rename(&part, &target)
+                .map_err(|e| format!("Could not save {}: {e}", target.display()))?;
+            copied += 1;
+        }
+        progress(total, total, "");
+        Ok((copied, done, missing))
+    }
+
+    fn copy_one(
+        &self,
+        src: &Path,
+        out_path: &Path,
+        meta: &Meta,
+        cancel: &CancellationToken,
+        step: &mut dyn FnMut(u64),
+    ) -> Result<(), String> {
+        let read_err = |e: std::io::Error| format!("Could not read {}: {e}", src.display());
+        let write_err = |e: std::io::Error| format!("Could not write {}: {e}", out_path.display());
+        let mut input = std::fs::File::open(src).map_err(read_err)?;
+        let mut out = std::fs::File::create(out_path).map_err(write_err)?;
+        let mut dec = match &self.keys {
+            None => None,
+            Some(keys) => {
+                let wrapped = meta
+                    .key
+                    .as_ref()
+                    .ok_or("A file in the backup has no key.")?;
+                let class = le_u32(wrapped).ok_or("A file key in the backup is damaged.")?;
+                let class_key = keys
+                    .get(&class)
+                    .ok_or("A file in the backup uses a key this password does not unlock.")?;
+                let key = unwrap_key(class_key, &wrapped[4..])
+                    .ok_or("A file key in the backup is damaged.")?;
+                Some(new_dec(&key)?)
+            }
+        };
+        let mut left = meta.size;
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED.into());
+            }
+            let n = read_full(&mut input, &mut buf).map_err(read_err)?;
+            if n == 0 {
+                break;
+            }
+            let chunk = &mut buf[..n];
+            let keep = match dec.as_mut() {
+                Some(d) => {
+                    if n % 16 != 0 {
+                        return Err(format!("{} is damaged.", src.display()));
+                    }
+                    cbc_decrypt(d, chunk);
+                    // Encrypted files end with padding; the record holds the real size.
+                    (left.min(n as u64)) as usize
+                }
+                None => n,
+            };
+            out.write_all(&chunk[..keep]).map_err(write_err)?;
+            left = left.saturating_sub(keep as u64);
+            step(keep as u64);
+        }
+        out.flush().map_err(write_err)
+    }
+}
+
+/// Reads until the buffer is full or the file ends.
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(n)
+}
+
+/// A file's name in the backup folder: SHA-1 of "domain-relativePath", in hex.
+pub fn file_id(domain: &str, path: &str) -> String {
+    use sha1::Digest;
+    let h = sha1::Sha1::digest(format!("{domain}-{path}").as_bytes());
+    h.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aes::cipher::{BlockEncryptMut, block_padding::Pkcs7};
+    use plist::{Dictionary, Uid};
+
+    type Enc = cbc::Encryptor<aes::Aes256>;
+
+    fn encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut buf = data.to_vec();
+        buf.resize(data.len() + 16, 0);
+        let n = Enc::new_from_slices(key, &[0u8; 16])
+            .unwrap()
+            .encrypt_padded_mut::<Pkcs7>(&mut buf, data.len())
+            .unwrap()
+            .len();
+        buf.truncate(n);
+        buf
+    }
+
+    fn wrap(kek: &[u8], key: &[u8]) -> Vec<u8> {
+        KekAes256::from(<[u8; 32]>::try_from(kek).unwrap())
+            .wrap_vec(key)
+            .unwrap()
+    }
+
+    fn record(size: u64, modified: i64, key: Option<Vec<u8>>) -> Vec<u8> {
+        let mut root = Dictionary::new();
+        root.insert("Size".into(), Value::Integer(size.into()));
+        root.insert("LastModified".into(), Value::Integer(modified.into()));
+        root.insert("ProtectionClass".into(), Value::Integer(3.into()));
+        root.insert("$class".into(), Value::Uid(Uid::new(3)));
+        let mut key_obj = Dictionary::new();
+        if let Some(k) = key {
+            root.insert("EncryptionKey".into(), Value::Uid(Uid::new(2)));
+            key_obj.insert("NS.data".into(), Value::Data(k));
+        }
+        let mut class = Dictionary::new();
+        class.insert("$classname".into(), Value::String("MBFile".into()));
+        let mut top = Dictionary::new();
+        top.insert("root".into(), Value::Uid(Uid::new(1)));
+        let mut d = Dictionary::new();
+        d.insert("$archiver".into(), Value::String("NSKeyedArchiver".into()));
+        d.insert("$version".into(), Value::Integer(100000.into()));
+        d.insert("$top".into(), Value::Dictionary(top));
+        d.insert(
+            "$objects".into(),
+            Value::Array(vec![
+                Value::String("$null".into()),
+                Value::Dictionary(root),
+                Value::Dictionary(key_obj),
+                Value::Dictionary(class),
+            ]),
+        );
+        let mut out = Vec::new();
+        Value::Dictionary(d).to_writer_binary(&mut out).unwrap();
+        out
+    }
+
+    fn tlv(out: &mut Vec<u8>, tag: &[u8; 4], val: &[u8]) {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(val.len() as u32).to_be_bytes());
+        out.extend_from_slice(val);
+    }
+
+    fn class_key(c: u32) -> Vec<u8> {
+        (0..32)
+            .map(|i| (i as u8).wrapping_mul(7).wrapping_add(c as u8))
+            .collect()
+    }
+
+    /// Writes a backup in Apple's layout. With a password, it is encrypted the way iOS does it.
+    fn make_backup(dir: &Path, files: &[(&str, &str, Vec<u8>)], password: Option<&str>) {
+        let mut info = Dictionary::new();
+        info.insert("Device Name".into(), Value::String("Test iPhone".into()));
+        Value::Dictionary(info)
+            .to_file_xml(dir.join("Info.plist"))
+            .unwrap();
+
+        let mut kb = Vec::new();
+        let salt = [5u8; 20];
+        let dpsl = [9u8; 20];
+        tlv(&mut kb, b"VERS", &4u32.to_be_bytes());
+        tlv(&mut kb, b"TYPE", &1u32.to_be_bytes());
+        tlv(&mut kb, b"UUID", &[1u8; 16]);
+        tlv(&mut kb, b"HMCK", &[0u8; 40]);
+        tlv(&mut kb, b"WRAP", &0u32.to_be_bytes());
+        tlv(&mut kb, b"SALT", &salt);
+        tlv(&mut kb, b"ITER", &10u32.to_be_bytes());
+        tlv(&mut kb, b"DPWT", &1u32.to_be_bytes());
+        tlv(&mut kb, b"DPIC", &10u32.to_be_bytes());
+        tlv(&mut kb, b"DPSL", &dpsl);
+        let pk = password.map(|p| {
+            passcode_key(
+                &Keybag {
+                    salt: salt.to_vec(),
+                    iter: 10,
+                    dpsl: Some(dpsl.to_vec()),
+                    dpic: 10,
+                    classes: vec![],
+                },
+                p,
+            )
+        });
+        if let Some(pk) = pk {
+            for c in 1..=4u32 {
+                tlv(&mut kb, b"UUID", &[c as u8; 16]);
+                tlv(&mut kb, b"CLAS", &c.to_be_bytes());
+                tlv(&mut kb, b"WRAP", &2u32.to_be_bytes());
+                tlv(&mut kb, b"KTYP", &0u32.to_be_bytes());
+                tlv(&mut kb, b"WPKY", &wrap(&pk, &class_key(c)));
+            }
+        }
+
+        let db_path = dir.join("build.db");
+        {
+            let db = Connection::open(&db_path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE Files (fileID TEXT PRIMARY KEY, domain TEXT, relativePath TEXT, flags INTEGER, file BLOB);",
+            )
+            .unwrap();
+            let mut domains: Vec<&str> = files.iter().map(|f| f.0).collect();
+            domains.dedup();
+            for d in domains {
+                db.execute(
+                    "INSERT INTO Files VALUES (?1, ?2, '', 2, ?3)",
+                    params![file_id(d, ""), d, record(0, 0, None)],
+                )
+                .unwrap();
+            }
+            for (i, (domain, path, data)) in files.iter().enumerate() {
+                let id = file_id(domain, path);
+                let (stored, key) = match password {
+                    Some(_) => {
+                        let fk: Vec<u8> = (0..32).map(|b| (b as u8) ^ (i as u8 + 1)).collect();
+                        let mut wrapped = 3u32.to_le_bytes().to_vec();
+                        wrapped.extend(wrap(&class_key(3), &fk));
+                        (encrypt(&fk, data), Some(wrapped))
+                    }
+                    None => (data.clone(), None),
+                };
+                std::fs::create_dir_all(dir.join(&id[..2])).unwrap();
+                std::fs::write(dir.join(&id[..2]).join(&id), stored).unwrap();
+                db.execute(
+                    "INSERT INTO Files VALUES (?1, ?2, ?3, 1, ?4)",
+                    params![
+                        id,
+                        domain,
+                        path,
+                        record(data.len() as u64, 1_700_000_000, key)
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        let db_bytes = std::fs::read(&db_path).unwrap();
+        std::fs::remove_file(&db_path).unwrap();
+
+        let mut manifest = Dictionary::new();
+        manifest.insert("IsEncrypted".into(), Value::Boolean(password.is_some()));
+        manifest.insert("BackupKeyBag".into(), Value::Data(kb));
+        if password.is_some() {
+            let mk = [0x33u8; 32];
+            let mut wrapped = 4u32.to_le_bytes().to_vec();
+            wrapped.extend(wrap(&class_key(4), &mk));
+            manifest.insert("ManifestKey".into(), Value::Data(wrapped));
+            std::fs::write(dir.join("Manifest.db"), encrypt(&mk, &db_bytes)).unwrap();
+        } else {
+            std::fs::write(dir.join("Manifest.db"), db_bytes).unwrap();
+        }
+        Value::Dictionary(manifest)
+            .to_file_binary(dir.join("Manifest.plist"))
+            .unwrap();
+    }
+
+    fn sample() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+        vec![
+            (
+                "CameraRollDomain",
+                "Media/DCIM/100APPLE/IMG_0001.JPG",
+                b"jpeg bytes".to_vec(),
+            ),
+            (
+                "HomeDomain",
+                "Library/SMS/sms.db",
+                (0..70_000u32).map(|i| (i % 251) as u8).collect(),
+            ),
+            ("HomeDomain", "Library/Notes/empty.txt", Vec::new()),
+            ("HomeDomain", "Library/exact16.bin", vec![7u8; 16]),
+            (
+                "HomeDomain",
+                "Library/big.bin",
+                (0..(CHUNK as u32 + 5)).map(|i| (i % 13) as u8).collect(),
+            ),
+            (
+                "AppDomain-net.whatsapp.WhatsApp",
+                "Documents/ChatStorage.sqlite",
+                b"chats".to_vec(),
+            ),
+        ]
+    }
+
+    fn export_all(s: &Session, items: &[(String, String)], dest: &Path) -> (u64, u64, u64) {
+        s.export(items, dest, &CancellationToken::new(), &|_, _, _| {})
+            .unwrap()
+    }
+
+    fn check_contents(s: &Session) {
+        let out = tempfile::tempdir().unwrap();
+        export_all(s, &[("HomeDomain".into(), "".into())], out.path());
+        for (d, p, data) in sample().into_iter().filter(|f| f.0 == "HomeDomain") {
+            let got = std::fs::read(out.path().join("Home").join(p)).unwrap();
+            assert_eq!(got, data, "{d} {p}");
+        }
+    }
+
+    #[test]
+    fn aes_key_wrap_matches_rfc_3394() {
+        let kek: Vec<u8> = (0u8..32).collect();
+        let wrapped =
+            hex("28C9F404C4B810F4CBCCB35CFB87F8263F5786E2D80ED326CBC7F0E71A99F43BFB988B9B7A02DD21");
+        assert_eq!(
+            unwrap_key(&kek, &wrapped).unwrap(),
+            hex("00112233445566778899AABBCCDDEEFF000102030405060708090A0B0C0D0E0F")
+        );
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn reads_a_plain_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        make_backup(dir.path(), &sample(), None);
+        let s = Session::open(dir.path(), None).unwrap();
+        assert!(!s.encrypted);
+        assert_eq!(s.device_name, "Test iPhone");
+        assert_eq!(s.file_count(), 6);
+
+        let top: Vec<String> = s
+            .list("", "")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(top, ["Apps", "Camera Roll", "Home"]);
+        let apps = s.list("@apps", "").unwrap();
+        assert_eq!(apps[0].name, "net.whatsapp.WhatsApp");
+        let lib = s.list("HomeDomain", "Library").unwrap();
+        let names: Vec<(&str, bool)> = lib.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
+        assert_eq!(
+            names,
+            [
+                ("Notes", true),
+                ("SMS", true),
+                ("big.bin", false),
+                ("exact16.bin", false)
+            ]
+        );
+        assert_eq!(lib[3].size, 16);
+        assert_eq!(lib[3].modified, 1_700_000_000_000);
+        check_contents(&s);
+    }
+
+    #[test]
+    fn unlocks_an_encrypted_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        make_backup(dir.path(), &sample(), Some("correct horse"));
+        assert_eq!(
+            Session::open(dir.path(), None).err().unwrap(),
+            PASSWORD_NEEDED
+        );
+        assert_eq!(
+            Session::open(dir.path(), Some("wrong")).err().unwrap(),
+            WRONG_PASSWORD
+        );
+        let s = Session::open(dir.path(), Some("correct horse")).unwrap();
+        assert!(s.encrypted);
+        assert_eq!(s.file_count(), 6);
+        check_contents(&s);
+        // Files are never left decrypted in the backup folder.
+        let id = file_id("HomeDomain", "Library/SMS/sms.db");
+        assert_ne!(
+            std::fs::read(dir.path().join(&id[..2]).join(&id)).unwrap(),
+            sample()[1].2
+        );
+    }
+
+    #[test]
+    fn export_stays_inside_the_folder_and_never_overwrites() {
+        let dir = tempfile::tempdir().unwrap();
+        make_backup(
+            dir.path(),
+            &[
+                ("HomeDomain", "../../escape.txt", b"x".to_vec()),
+                ("HomeDomain", "a/CON", b"y".to_vec()),
+            ],
+            None,
+        );
+        let s = Session::open(dir.path(), None).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("dest");
+        std::fs::create_dir(&dest).unwrap();
+        let items = [("HomeDomain".to_string(), String::new())];
+        assert_eq!(export_all(&s, &items, &dest), (2, 2, 0));
+        assert_eq!(
+            std::fs::read(dest.join("Home/_/_/escape.txt")).unwrap(),
+            b"x"
+        );
+        assert_eq!(std::fs::read(dest.join("Home/a/_CON")).unwrap(), b"y");
+        export_all(&s, &items, &dest);
+        assert!(dest.join("Home (2)/a/_CON").exists());
+        assert_eq!(
+            std::fs::read_dir(out.path()).unwrap().count(),
+            1,
+            "nothing written beside dest"
+        );
+        // A single file is saved under its own name.
+        export_all(&s, &[("HomeDomain".into(), "a/CON".into())], &dest);
+        assert_eq!(std::fs::read(dest.join("_CON")).unwrap(), b"y");
+    }
+
+    #[test]
+    fn missing_files_are_counted_not_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        make_backup(dir.path(), &sample(), None);
+        let id = file_id("CameraRollDomain", "Media/DCIM/100APPLE/IMG_0001.JPG");
+        std::fs::remove_file(dir.path().join(&id[..2]).join(&id)).unwrap();
+        let s = Session::open(dir.path(), None).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let (copied, _, missing) =
+            export_all(&s, &[("CameraRollDomain".into(), "".into())], out.path());
+        assert_eq!((copied, missing), (0, 1));
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(friendly("CameraRollDomain"), "Camera Roll");
+        assert_eq!(friendly("SystemPreferencesDomain"), "System Preferences");
+        assert_eq!(
+            domain_name("AppDomainGroup-group.net.whatsapp"),
+            "group.net.whatsapp"
+        );
+        assert_eq!(safe_name(".."), "_");
+        assert_eq!(safe_name("a:b?"), "a_b_");
+        assert_eq!(safe_name("lpt1.txt"), "_lpt1.txt");
+        assert_eq!(safe_name(".hidden"), ".hidden");
+    }
+
+    /// Writes an encrypted demo backup with made-up data, for trying the app without a device.
+    /// Run: IDEVICEX_DEMO_DIR=<backup folder> cargo test --lib write_demo_backup -- --ignored
+    /// The password is `demo-password`.
+    #[test]
+    #[ignore]
+    fn write_demo_backup() {
+        let root =
+            PathBuf::from(std::env::var("IDEVICEX_DEMO_DIR").expect("set IDEVICEX_DEMO_DIR"));
+        let dir = root.join("00008110-000A1B2C3D4E5F6A");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = |s: &str| s.as_bytes().to_vec();
+        let blob = |n: usize, seed: u8| {
+            (0..n)
+                .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+                .collect::<Vec<u8>>()
+        };
+        let files = vec![
+            (
+                "CameraRollDomain",
+                "Media/DCIM/100APPLE/IMG_0412.HEIC",
+                blob(2_418_000, 1),
+            ),
+            (
+                "CameraRollDomain",
+                "Media/DCIM/100APPLE/IMG_0413.HEIC",
+                blob(2_207_500, 2),
+            ),
+            (
+                "CameraRollDomain",
+                "Media/DCIM/100APPLE/IMG_0414.MOV",
+                blob(9_830_400, 3),
+            ),
+            (
+                "CameraRollDomain",
+                "Media/PhotoData/Photos.sqlite",
+                blob(1_310_720, 4),
+            ),
+            ("HomeDomain", "Library/SMS/sms.db", blob(4_194_304, 5)),
+            (
+                "HomeDomain",
+                "Library/AddressBook/AddressBook.sqlitedb",
+                blob(786_432, 6),
+            ),
+            (
+                "HomeDomain",
+                "Library/Calendar/Calendar.sqlitedb",
+                blob(655_360, 7),
+            ),
+            (
+                "HomeDomain",
+                "Library/CallHistoryDB/CallHistory.storedata",
+                blob(212_992, 8),
+            ),
+            (
+                "HomeDomain",
+                "Library/Safari/History.db",
+                blob(1_048_576, 9),
+            ),
+            (
+                "HomeDomain",
+                "Library/Safari/Bookmarks.db",
+                blob(98_304, 10),
+            ),
+            (
+                "HomeDomain",
+                "Library/Preferences/com.apple.Preferences.plist",
+                text("<plist/>"),
+            ),
+            (
+                "HomeDomain",
+                "Media/Recordings/Walk to the station.m4a",
+                blob(1_843_200, 11),
+            ),
+            (
+                "HomeDomain",
+                "Media/Recordings/Kitchen ideas.m4a",
+                blob(921_600, 12),
+            ),
+            (
+                "AppDomain-com.example.journal",
+                "Documents/Journal.sqlite",
+                blob(512_000, 13),
+            ),
+            (
+                "AppDomain-com.example.journal",
+                "Documents/Attachments/garden.jpg",
+                blob(1_200_000, 14),
+            ),
+            (
+                "AppDomain-org.example.recipes",
+                "Library/Application Support/recipes.json",
+                text("{\"recipes\": []}"),
+            ),
+            (
+                "AppDomainGroup-group.com.example.journal",
+                "Shared/settings.plist",
+                text("<plist/>"),
+            ),
+            ("KeychainDomain", "keychain-backup.plist", blob(65_536, 15)),
+            (
+                "WirelessDomain",
+                "Library/Preferences/com.apple.commcenter.plist",
+                text("<plist/>"),
+            ),
+        ];
+        make_backup(&dir, &files, Some("demo-password"));
+        let mut info = Dictionary::new();
+        for (k, v) in [
+            ("Device Name", "Sam's iPhone"),
+            ("Display Name", "Sam's iPhone"),
+            ("Product Type", "iPhone15,2"),
+            ("Product Version", "18.2"),
+            ("Target Identifier", "00008110-000A1B2C3D4E5F6A"),
+        ] {
+            info.insert(k.into(), Value::String(v.into()));
+        }
+        let date =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_796_800_000);
+        info.insert("Last Backup Date".into(), Value::Date(date.into()));
+        Value::Dictionary(info)
+            .to_file_xml(dir.join("Info.plist"))
+            .unwrap();
+    }
+}

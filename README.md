@@ -1,0 +1,198 @@
+# iDeviceX
+
+Back up, browse and manage your iPhone or iPad from a Windows, Mac or Linux computer. Works offline. Sends no data.
+
+**Contents:** [What it does](#what-it-does) · [Privacy](#privacy) · [Download](#download) · [How to use](#how-to-use) · [For developers](#for-developers) · [Licence](#licence)
+
+## What it does
+
+iDeviceX is a free, open-source device manager. Connect your iPhone or iPad with a USB cable, and everything below works from your computer.
+
+### Backups that keep earlier versions
+
+Each backup is kept as its own version, so you can go back to last week's copy as well as today's. Unchanged files are shared between versions, so extra versions take little space. Restore and delete never change any other version.
+
+### Your files, both ways
+
+Copy files and folders between your computer and the device, or drag them into the window. Create, rename and delete folders, and undo the last rename or delete.
+
+### Photos and videos
+
+See every photo and video grouped by month, select the ones you want, and copy them to your computer.
+
+### Apps
+
+See installed apps with their version and size. Install an app from an `.ipa` file, or remove one.
+
+### Device health
+
+See storage use, battery charge, battery health and charge cycles, and the device's model, serial number and iOS version. Export it all as a text file.
+
+### Tools
+
+Watch the device's live log, export crash reports, and restart or shut down the device.
+
+## Privacy
+
+- The app never connects to the internet.
+- No accounts, no tracking, no adverts.
+- Your backups, settings and exports stay on your computer, in folders you choose.
+- The app talks only to your iPhone or iPad, over the USB cable or your own Wi-Fi network.
+
+## Download
+
+There is no download yet. The first release is being prepared. Until then, you can build the app yourself (see [For developers](#for-developers)).
+
+The app will run on:
+
+- Windows 10 or later (64-bit)
+- macOS on Apple silicon (M1 or later)
+- Linux (64-bit), with the `usbmuxd` package installed
+
+> [!IMPORTANT]
+> On Windows, install Apple's **Apple Devices** app from the Microsoft Store, or iTunes, before you connect a device. It adds the driver that lets your computer see an iPhone or iPad. iDeviceX does not include it.
+
+### Removing it
+
+1. In iDeviceX, open each device, select **Tools**, then **Unpair device**. This removes the pairing from your computer.
+2. Delete the app.
+3. Delete the `iDeviceX-data` folder next to the app. It holds your settings and, unless you chose another folder, your backups.
+
+> [!NOTE]
+> On macOS, the system's web view also keeps two small folders: `~/Library/WebKit/io.github.tariqmk.idevicex` and `~/Library/Caches/io.github.tariqmk.idevicex`. Delete them too to leave nothing behind.
+
+## How to use
+
+### Pair a device
+
+1. Connect the iPhone or iPad with a USB cable. It appears under **Devices** in the sidebar.
+2. Unlock the device.
+3. Select the device, then select **Pair**.
+4. On the device, tap **Trust**, then enter the passcode.
+
+### Back up a device
+
+1. Select the device, then select **Backup**.
+2. Select **Back up now**.
+3. Wait for the progress bar to finish. Select **Cancel** to stop; the earlier versions stay as they were.
+
+To protect your backups with a password, select **Turn on** next to **Encryption**.
+
+> [!WARNING]
+> Keep the backup password somewhere safe. Without it, an encrypted backup cannot be restored.
+
+### Restore a backup
+
+1. Select **Backups** in the sidebar, or the **Backup** tab of a device.
+2. Find the version you want, then select **Restore**.
+3. Choose the device to restore to and confirm.
+
+> [!IMPORTANT]
+> Turn off **Find My** on the device before you restore. The device refuses the restore while it is on.
+
+### Copy files
+
+1. Select the device, then select **Files**.
+2. Choose **Media**, or an app that shares files, from the location menu.
+3. To copy to the computer: select the items, then select **Copy to computer**.
+4. To copy to the device: select **Add files** or **Add folder**, or drag files into the window.
+
+Nothing on your computer or the device is overwritten. A file with the same name is saved as a copy, for example `photo (2).jpg`.
+
+### Export photos
+
+1. Select the device, then select **Photos**.
+2. Select the photos and videos you want, or **Select all**.
+3. Select **Export** and choose a folder.
+
+### Change where backups are kept
+
+1. Select **Settings** in the sidebar.
+2. Next to **Backup folder**, select **Change…** and choose a folder. An external drive works.
+3. Select **Use default** to go back to the `iDeviceX-data` folder.
+
+## For developers
+
+Building the app yourself or changing it? Everything you need is below.
+
+<details>
+<summary><strong>Run from source</strong></summary>
+
+You need:
+
+- Rust (stable), with cargo
+- Node.js (LTS), with npm
+- The system packages Tauri 2 needs. On Linux: WebKitGTK 4.1 and GTK 3. See the Tauri prerequisites guide.
+
+Then:
+
+1. Install the packages:
+
+       npm install
+
+2. Run the app in development mode:
+
+       npx tauri dev
+
+3. Build a release copy:
+
+       npx tauri build
+
+The built app is in `src-tauri/target/release/bundle/`.
+
+</details>
+
+<details>
+<summary><strong>Run the tests</strong></summary>
+
+    cd src-tauri
+    cargo test
+    cargo clippy --all-targets
+    cd ..
+    npm run check
+
+The built app also checks itself without opening a window:
+
+    ./idevicex --self-test
+
+It prints the version and exits with 0 when all checks pass.
+
+</details>
+
+<details>
+<summary><strong>How it works</strong></summary>
+
+iDeviceX is a Tauri 2 app. The Rust core does all device, backup and file work. The window is a Svelte + TypeScript page shown in the system web view.
+
+```mermaid
+flowchart LR
+    UI["Window<br/>Svelte + TypeScript"] -- commands --> Core["Rust core<br/>src-tauri/src"]
+    Core -- progress events --> UI
+    Core --> Lib["idevice crate"]
+    Lib --> Mux["usbmuxd<br/>system service"]
+    Mux -- USB or Wi-Fi --> Device["iPhone or iPad"]
+    Core --> Data["iDeviceX-data<br/>settings, backups, undo copies"]
+```
+
+- `device.rs`: finding, pairing and reading devices.
+- `files.rs`: file transfer, rename, delete and undo.
+- `backup.rs`: backups, versions and restore.
+- `apps.rs`, `tools.rs`: apps, console and crash reports.
+- `appdata.rs`: the portable data folder and settings.
+- `ops.rs`: progress and Cancel for long tasks.
+
+Safety rules in the code:
+
+- Each backup version is a set of hard links. Before a file is written, its link is removed, so other versions never change.
+- Restore works on a linked copy of the backup, never on the original.
+- Before a file on the device is deleted, a copy is saved so **Undo** can put it back.
+- Files deleted on the computer go to the Trash or Recycle Bin.
+- The Photos library folders on the device (`DCIM`, `PhotoData`) are read-only.
+
+</details>
+
+## Licence
+
+iDeviceX is free software under the [GNU General Public License v3.0 or later](LICENSE).
+
+iDeviceX is not affiliated with or endorsed by Apple Inc. or DigiDNA. iPhone and iPad are trademarks of Apple Inc.

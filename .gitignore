@@ -1,0 +1,57 @@
+# Private
+Meta/
+
+# Python
+venv/
+.venv/
+
+# AI tools
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+.agents/
+.codex/
+.gemini/
+GEMINI.md
+.cursor/
+.cursorrules
+.cursorignore
+.windsurf/
+.windsurfrules
+.codeium/
+.continue/
+.aider*
+.clinerules
+.cline/
+.roo/
+.roomodes
+.kiro/
+.junie/
+.amazonq/
+.specstory/
+.github/copilot-instructions.md
+.github/instructions/
+.github/prompts/
+.mcp.json
+
+# Rust
+target/
+
+# Node
+node_modules/
+.svelte-kit/
+dist/
+
+# App data when run from source
+iDeviceX-data/
+
+# Secrets and signing
+.env
+*.p12
+*.pem
+*.key
+
+# OS clutter
+.DS_Store
+Thumbs.db
