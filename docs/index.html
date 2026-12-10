@@ -1,0 +1,271 @@
+<!doctype html>
+<!-- iDeviceX product page: what the app does, live previews of it, and the downloads. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>iDeviceX: back up, browse and manage your iPhone</title>
+  <meta name="description" content="Back up, browse and manage your iPhone or iPad from a Windows, Mac or Linux computer. Free and open source. Works offline. No tracking.">
+  <meta name="theme-color" content="#0f0f10">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="iDeviceX">
+  <meta property="og:description" content="Back up, browse and manage your iPhone or iPad from a Windows, Mac or Linux computer. Works offline. No tracking.">
+  <meta property="og:url" content="https://tariqmk.github.io/iDeviceX/">
+  <meta property="og:image" content="https://tariqmk.github.io/iDeviceX/social-card.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="iDeviceX">
+  <meta name="twitter:description" content="Back up, browse and manage your iPhone or iPad from a Windows, Mac or Linux computer.">
+  <meta name="twitter:image" content="https://tariqmk.github.io/iDeviceX/social-card.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+
+<!-- Line icons (lucide shapes, as used in the app). -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></symbol>
+    <symbol id="i-tablet" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M12 18h.01"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+    <symbol id="i-restore" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-spin" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+    <symbol id="i-backup" viewBox="0 0 24 24"><path d="M22 12H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><path d="M6 16h.01"/><path d="M10 16h.01"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M3 7.5h4M3 12h18M3 16.5h4M17 3v18M17 7.5h4M17 16.5h4"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+  </defs>
+</svg>
+
+<header class="nav">
+  <div class="wrap nav-row">
+    <a class="brand" href="#top" aria-label="iDeviceX home"><img src="icon.svg" alt="" width="24" height="24">iDeviceX</a>
+    <nav class="nav-links" aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#download">Download</a>
+      <a href="https://github.com/TariqMK/iDeviceX">GitHub</a>
+    </nav>
+    <a class="btn small" href="#download">Download</a>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <svg class="motif" viewBox="0 0 1200 760" preserveAspectRatio="xMidYMin slice" aria-hidden="true">
+      <rect x="430" y="40" width="340" height="560" rx="78"/>
+      <rect x="350" y="-30" width="500" height="760" rx="112"/>
+      <rect x="250" y="-110" width="700" height="980" rx="150"/>
+    </svg>
+    <div class="wrap hero-text">
+      <h1>Back up, browse and manage <br>your iPhone</h1>
+      <p class="lede">Keep every backup as its own version, read your messages and WhatsApp chats, and copy photos and files, all from a Windows, Mac or Linux computer.</p>
+      <div class="actions">
+        <a class="btn primary" id="hero-download" href="https://github.com/TariqMK/iDeviceX/releases/latest">Download</a>
+        <a class="btn ghost" href="https://github.com/TariqMK/iDeviceX">View source</a>
+      </div>
+      <p class="meta mono" id="hero-meta">Free · Open source · Offline · No tracking</p>
+    </div>
+
+    <div class="wrap">
+      <div class="window" aria-label="Preview of iDeviceX: a backup of Alex's iPhone running and landing as a new version" role="img">
+        <div class="titlebar"><span></span><span></span><span></span></div>
+        <div class="app">
+          <aside class="side">
+            <div class="side-brand">iDeviceX <span class="mono t-muted" id="app-version">v1.0.1</span></div>
+            <div class="side-label">Devices</div>
+            <div class="side-item"><svg class="ic"><use href="#i-phone"/></svg><span>Alex's iPhone</span><i class="dot on"></i></div>
+            <div class="side-item"><svg class="ic"><use href="#i-tablet"/></svg><span>Kitchen iPad</span><i class="dot"></i></div>
+            <div class="side-label">Library</div>
+            <div class="side-item active"><svg class="ic"><use href="#i-archive"/></svg><span>Backups</span></div>
+            <div class="side-item"><svg class="ic"><use href="#i-settings"/></svg><span>Settings</span></div>
+          </aside>
+          <div class="pane">
+            <div class="pane-head">
+              <h2>Backups</h2>
+              <span class="mono t-muted" id="bk-count">4 backups</span>
+            </div>
+            <div class="table">
+              <div class="thead"><span>Device</span><span>Date</span><span class="r">Size</span><span class="acts"></span></div>
+              <div class="rows" id="bk-rows"></div>
+            </div>
+            <p class="note">Versions share unchanged files, so their sizes overlap. Restore and delete never change other versions.</p>
+
+            <div class="op" id="op" aria-live="off">
+              <div class="op-head">
+                <span class="op-icon" id="op-icon"><svg class="ic spin"><use href="#i-spin"/></svg></span>
+                <span class="op-label">Back up Alex's iPhone</span>
+                <span class="op-btn" id="op-btn">Cancel</span>
+              </div>
+              <div class="op-body" id="op-running">
+                <div class="bar"><span id="op-bar"></span></div>
+                <div class="op-meta"><span class="op-msg" id="op-msg">Starting backup</span><span class="mono t-muted op-amt" id="op-amt">0%</span></div>
+              </div>
+              <p class="op-result" id="op-result">Backup complete</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="principles wrap" aria-label="Principles">
+    <div>
+      <h3>Stays on your computer</h3>
+      <p>Works offline. No accounts, no tracking, no adverts. It goes online only when you ask it to check for an update.</p>
+    </div>
+    <div>
+      <h3>Every backup is a version</h3>
+      <p>Go back to last week's copy as well as today's. Unchanged files are shared, so extra versions take little space.</p>
+    </div>
+    <div>
+      <h3>Nothing changes by surprise</h3>
+      <p>Opening a backup never changes it. Copies never overwrite a file. Deletes on your computer go to the Trash.</p>
+    </div>
+  </section>
+
+  <section class="features wrap" id="features">
+    <h2 class="section-title">Your iPhone, on your computer</h2>
+    <p class="section-sub">Connect your iPhone or iPad with a USB cable. Everything below works from there.</p>
+
+    <div class="panels">
+      <article class="panel wide">
+        <div class="panel-text">
+          <span class="tag mono">.html · .csv · .vcf</span>
+          <h3>Your conversations, saved for good</h3>
+          <p>Read messages, WhatsApp chats and contacts straight from a backup. Save a conversation as a web page or spreadsheet, with its photos and attachments.</p>
+        </div>
+        <div class="mini msgs" aria-hidden="true">
+          <div class="msgs-top">
+            <span class="field">Search</span>
+            <span class="mono t-muted">6 conversations</span>
+            <span class="mini-btn"><svg class="ic"><use href="#i-download"/></svg>Export conversation</span>
+          </div>
+          <div class="msgs-body">
+            <ul class="convos" id="convos"></ul>
+            <div class="chat" id="chat"></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-text">
+          <span class="tag mono">.txt</span>
+          <h3>Know how your battery is doing</h3>
+          <p>See storage, battery health and charge cycles, plus the model, serial number and iOS version. Save it all as a text file.</p>
+        </div>
+        <div class="mini health" aria-hidden="true">
+          <div class="h-store">
+            <div class="h-row"><span>Storage</span><span class="t-2 num" id="h-used">165 GB used of 256 GB</span></div>
+            <div class="sbar"><span id="h-bar"></span><i></i><i></i><i></i><i></i></div>
+            <div class="mono t-muted" id="h-free">91 GB free</div>
+          </div>
+          <div class="h-batt">
+            <div class="t-2">Battery health</div>
+            <div class="big num">91%</div>
+            <div class="kv"><span class="t-2">Charge</span><span class="num" id="h-charge">76%</span></div>
+            <div class="kv"><span class="t-2">Charge cycles</span><span class="num">287</span></div>
+            <div class="kv"><span class="t-2">Capacity</span><span class="num">2979 of 3274 mAh</span></div>
+          </div>
+        </div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-text">
+          <span class="tag mono">.heic → .jpg · .png</span>
+          <h3>Every photo, grouped by month</h3>
+          <p>Pick the photos and videos you want and copy them to your computer. Convert HEIC to JPEG or PNG on the way.</p>
+        </div>
+        <div class="mini photos" aria-hidden="true">
+          <div class="ph-top">
+            <span class="t-2 num ph-count" id="ph-count">30 items</span>
+            <span class="field small">HEIC to JPEG</span>
+            <span class="mini-btn accent"><svg class="ic"><use href="#i-download"/></svg>Export</span>
+          </div>
+          <div class="ph-month">November 2026</div>
+          <div class="ph-grid" id="ph-grid"></div>
+          <div class="ph-status mono t-muted" id="ph-status">Photos on the device are never changed</div>
+        </div>
+      </article>
+    </div>
+
+    <div class="grid">
+      <div class="cell"><span class="tag mono">.zip</span><h4>Backups that keep versions</h4><p>Keep each device's backups in its own folder, such as an external drive. Export any one as a folder or a .zip file.</p></div>
+      <div class="cell"><span class="tag mono">Finder · iTunes</span><h4>Open any backup</h4><p>Including ones made by Finder, iTunes or Apple Devices. Encrypted backups open with their password.</p></div>
+      <div class="cell"><span class="tag mono">.html · .csv</span><h4>Messages and WhatsApp</h4><p>Read conversations and save them with their photos, videos and voice messages.</p></div>
+      <div class="cell"><span class="tag mono">.vcf · .csv</span><h4>Contacts</h4><p>Save every contact from a backup as a vCard or a spreadsheet.</p></div>
+      <div class="cell"><span class="tag mono">drag and drop</span><h4>Your files, both ways</h4><p>Copy files and folders to and from the device. Undo the last rename or delete.</p></div>
+      <div class="cell"><span class="tag mono">.jpg · .png</span><h4>Photos and videos</h4><p>Browse by month or by album, and copy what you pick to your computer.</p></div>
+      <div class="cell"><span class="tag mono">.ipa</span><h4>Apps</h4><p>See installed apps with their version and size. Install an app from a file, or remove one.</p></div>
+      <div class="cell"><span class="tag mono">.txt</span><h4>Device health</h4><p>Storage, battery health, charge cycles and the device's details, in one place.</p></div>
+      <div class="cell"><span class="tag mono">live log</span><h4>Tools</h4><p>Watch the device's live log, save crash reports, and restart or shut down the device.</p></div>
+    </div>
+  </section>
+
+  <section class="download wrap" id="download">
+    <h2 class="section-title">Download</h2>
+    <p class="section-sub mono" id="dl-version">Free · Latest release on GitHub</p>
+
+    <div class="platforms">
+      <div class="platform" data-os="windows">
+        <div class="pl-head"><h3>Windows</h3><span class="mono t-muted"><span>.exe</span> · <span class="size">— MB</span></span></div>
+        <p>Windows 10 or later, 64-bit. Run it; there is nothing to install.</p>
+        <p class="t-muted">First install Apple's <b>Apple Devices</b> app from the Microsoft Store, or iTunes. It adds the driver that lets your PC see an iPhone.</p>
+        <a class="btn get" href="https://github.com/TariqMK/iDeviceX/releases/latest"><svg class="ic"><use href="#i-download"/></svg>Download for Windows</a>
+      </div>
+      <div class="platform" data-os="macos">
+        <div class="pl-head"><h3>macOS</h3><span class="mono t-muted"><span>.zip</span> · <span class="size">— MB</span></span></div>
+        <p>Apple silicon (M1 or later). Open the .zip, then move iDeviceX to Applications.</p>
+        <details class="howto">
+          <summary>First time opening it? Here's how</summary>
+          <p>iDeviceX isn't notarised by Apple, so macOS shows a warning the first time. This is expected.</p>
+          <ol>
+            <li>Open iDeviceX and click <b>Done</b> on the warning.</li>
+            <li>Open <b>System Settings → Privacy &amp; Security</b>, scroll down to the message about iDeviceX, and click <b>Open Anyway</b>.</li>
+            <li>Enter your password, then click <b>Open</b>. You only do this once.</li>
+          </ol>
+        </details>
+        <a class="btn get" href="https://github.com/TariqMK/iDeviceX/releases/latest"><svg class="ic"><use href="#i-download"/></svg>Download for macOS</a>
+      </div>
+      <div class="platform" data-os="linux">
+        <div class="pl-head"><h3>Linux</h3><span class="mono t-muted"><span>.tar.gz</span> · <span class="size">— MB</span></span></div>
+        <p>64-bit. Unpack it and run iDeviceX.AppImage.</p>
+        <p class="t-muted">Needs the usbmuxd package. Ubuntu 24.04 and later also need libfuse2t64 to run an AppImage.</p>
+        <a class="btn get" href="https://github.com/TariqMK/iDeviceX/releases/latest"><svg class="ic"><use href="#i-download"/></svg>Download for Linux</a>
+      </div>
+    </div>
+
+    <p class="fine">The app keeps its settings and backups in an iDeviceX-data folder next to it, so put it in a folder you can write to. Want to build it yourself? See the <a href="https://github.com/TariqMK/iDeviceX#for-developers">developer notes</a>.</p>
+  </section>
+
+  <section class="feedback wrap">
+    <p>Found a problem, or have an idea?</p>
+    <div class="fb-links">
+      <a href="https://github.com/TariqMK/iDeviceX/issues/new?template=bug.yml">Report a problem</a>
+      <a href="https://github.com/TariqMK/iDeviceX/issues/new?template=idea.yml">Share an idea</a>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <div class="brand"><img src="icon.svg" alt="" width="20" height="20">iDeviceX</div>
+    <p class="t-muted">Free software under the GPL v3. Not affiliated with or endorsed by Apple Inc. iPhone and iPad are trademarks of Apple Inc.</p>
+    <nav class="foot-links" aria-label="Project links">
+      <a href="https://github.com/TariqMK/iDeviceX">GitHub</a>
+      <a href="https://github.com/TariqMK/iDeviceX/releases">Releases</a>
+      <a href="https://github.com/TariqMK/iDeviceX/issues">Issues</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>

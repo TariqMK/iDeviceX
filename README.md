@@ -77,8 +77,6 @@ Watch the device's live log, export crash reports and the pairing record, and re
    - Linux: `iDeviceX-vX.Y.Z-linux-x64.tar.gz`. Unpack it and run `iDeviceX.AppImage`.
 3. The app keeps its settings and backups in an `iDeviceX-data` folder next to it. Put the app in a folder you can write to, such as Documents or Applications.
 
-No release is published yet. Until the first one, you can build the app yourself (see [For developers](#for-developers)).
-
 The app runs on:
 
 - Windows 10 or later (64-bit)
