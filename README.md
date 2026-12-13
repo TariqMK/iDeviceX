@@ -20,7 +20,7 @@ iDeviceX is a free, open-source device manager. Connect your iPhone or iPad with
   <img src="assets/screenshots/backups-light.png" alt="The Backups page listing the latest backup and two earlier versions of an iPhone, and a backup of an iPad, with their dates and sizes" width="840">
 </picture>
 
-Each backup is kept as its own version, so you can go back to last week's copy as well as today's. Unchanged files are shared between versions, so extra versions take little space. Restore and delete never change any other version. Restore a whole backup, or put back only some data, such as contacts or notes, and keep everything else on the device as it is. Keep each device's backups in its own folder, such as an external drive, and export a copy of any backup as a folder or a single .zip file.
+Each backup is kept as its own version, so you can go back to last week's copy as well as today's. Unchanged files are shared between versions, so extra versions take little space. Restore and delete never change any other version. Compare two versions to see which photos, messages, contacts or apps were added or removed, and get a deleted photo back from an older version. Keep-rules can thin out old versions so the folder doesn't keep growing. Restore a whole backup, or put back only some data, such as contacts or notes, and keep everything else on the device as it is. Keep each device's backups in its own folder, such as an external drive, and export a copy of any backup as a folder or a single .zip file.
 
 ### Look inside any backup
 
@@ -31,7 +31,7 @@ Each backup is kept as its own version, so you can go back to last week's copy a
 
 Open a backup, including ones made by Finder, iTunes or Apple Devices, and browse the files inside. Encrypted backups open with their password. Copy out just the files you need; the backup itself never changes.
 
-Read your messages, WhatsApp chats, contacts, calendars, notes, call history, voicemail, voice memos and Safari history straight from a backup. Save conversations and notes as a web page, PDF or spreadsheet, contacts as a vCard, calendars as an iCal file, and voicemail and voice memos as audio files. Export everything at once, for all dates or a date range.
+Read your messages, WhatsApp chats, contacts, calendars, reminders, notes, call history, voicemail, voice memos, Safari history and Health data straight from a backup. Save conversations and notes as a web page, PDF or spreadsheet, contacts as a vCard, calendars and reminders as an iCal file, Health data as a spreadsheet, and voicemail and voice memos as audio files. Export everything at once, for all dates or a date range.
 
 ### Your files, both ways
 
@@ -48,11 +48,11 @@ See every photo and video grouped by month or by album, select the ones you want
 
 ### Apps
 
-See installed apps with their version and size. Install an app from an `.ipa` file, or remove one.
+See installed apps with their version and size, largest first, to see what fills the device. Install an app from an `.ipa` file, or remove one.
 
 ### Device health
 
-See storage use, battery charge, battery health and charge cycles, and the device's model, serial number and iOS version. Export it all as a text file.
+See storage use, battery charge, battery health and charge cycles, and the device's model, serial number and iOS version. Battery health is saved each day you connect and shown as a chart over time. Export it all as a text file.
 
 ### Tools
 
@@ -65,6 +65,7 @@ Watch the device's live log, export crash reports and the pairing record, and re
 - **Report a Problem** opens a page on GitHub in your browser. Nothing is sent until you submit it there.
 - The app keeps a log file, `iDeviceX.log`, in the `iDeviceX-data` folder. It records what the app does and any errors, including file names, to help fix problems. It never leaves your computer unless you send it. To find it, select **View Logs** in Settings.
 - Your backups, settings and exports stay on your computer, in folders you choose.
+- Battery health is saved in `battery-history.json` in the `iDeviceX-data` folder, so it can be shown over time. It stays on your computer.
 - A backup password is saved only if you tick **Remember the password**, and then only in your system's password store (Keychain on macOS, Credential Manager on Windows, the Secret Service on Linux). Otherwise it is used only while the backup is open.
 - The app talks only to your iPhone or iPad, over the USB cable or your own Wi-Fi network.
 
@@ -129,9 +130,18 @@ If you saved backup passwords, select **Forget it** on each device's **Backup** 
 2. Select **Back up now**.
 3. Wait for the progress bar to finish. Select **Cancel** to stop; the earlier versions stay as they were.
 
+Before it starts, iDeviceX checks the free space on the drive that holds the backups. If it looks too small, it warns you and you choose whether to go on. A first backup can need up to the data in use on the device; later backups copy only what changed.
+
+When the backup ends, iDeviceX verifies it: every file is there, the right size, and readable. This happens automatically when the backup is not encrypted, or when its password is saved. The result is shown with the backup message.
+
 To protect your backups with a password, select **Turn on** next to **Encryption**. Tick **Remember the password** to save it in your system's password store, so you don't have to type it to open or restore a backup. Select **Forget it** to remove it.
 
 To change the password, select **Change password**. Backups already made keep the password they were made with.
+
+To back up without the cable, select **Turn on** under **Wi-Fi sync** while the device is connected by cable. Later, when the device and this computer are on the same Wi-Fi network, the device appears with a Wi-Fi mark and can be backed up.
+
+> [!NOTE]
+> On Linux, the usual `usbmuxd` service finds devices by cable only. Wi-Fi needs a version with network support, such as usbmuxd2.
 
 > [!WARNING]
 > Keep the backup password somewhere safe. Without it, an encrypted backup cannot be restored.
@@ -190,6 +200,13 @@ iDeviceX then does three steps:
 
 Backups from iOS 5 and later can be opened.
 
+### Check a backup
+
+- To check that a backup is complete, select **Verify** (the shield) on its row. iDeviceX checks that every file is there, the right size, and, for an encrypted backup, readable with its password. View Logs lists any file with a problem.
+- To check that iDeviceX can read the data inside, open the backup and select **Check data**. It shows each kind of data with what was read, "Not in this backup", or the error. If something cannot be read, select **Report a Problem**.
+
+Both checks only read the backup. They never change it.
+
 ### Save messages, notes and other data
 
 > [!NOTE]
@@ -217,6 +234,8 @@ To save other data:
 - **Calls**: select **Export CSV**.
 - **Voicemail** and **Voice Memos**: select **Export all**, or select recordings and then **Export selected**. Ctrl-click (Cmd-click on macOS) selects more than one.
 - **Safari**: choose **History**, **Bookmarks** or **Reading List**, then select **Export CSV**. **Export HTML** saves bookmarks as a file that any browser can import.
+- **Reminders**: choose a list, and **All, with completed** to include completed reminders. Select **Export iCal** (to-dos for calendar apps) or **Export CSV**.
+- **Health** (encrypted backups only): select a kind of data to see it per day. Select **Export** for that kind or **Export all** as CSV.
 
 Exports that make several files go into a new folder, such as "Messages - <device>" or "Notes - <device>". Nothing is overwritten.
 
@@ -226,7 +245,8 @@ WhatsApp chats include photos, videos, voice messages, documents and stickers wh
 > - A PDF of a chat shows up to 200 photos in JPEG, PNG, GIF or WebP format. Other attachments, such as HEIC photos, are listed by name. Tick **Include attachments** to save every file beside the PDF.
 > - Notes locked with a note password cannot be read.
 > - Voicemail is usually saved as AMR audio. Play it with VLC or another player that supports AMR.
-> - Call history is in encrypted backups only.
+> - Call history and Health data are in encrypted backups only.
+> - Health data is named for weight, heart rate, steps, distance, resting and active energy, and flights climbed. Other kinds are shown as "Health data type" with a number and their unit. Values are in the unit the device recorded.
 
 ### Export everything from a backup
 
@@ -270,6 +290,36 @@ HEIC conversion uses the converter already on your computer:
 - Linux: needs libheif's tools, for example `sudo apt install libheif-examples`. Without them the option is greyed out.
 
 A photo that cannot be converted is kept as HEIC. Photos on the device are never changed.
+
+### Get photos back from a backup
+
+To recover a photo deleted from the device, use a backup or version made before it was deleted.
+
+1. Select **Backups** in the sidebar.
+2. Find the backup or version, then select **Open**.
+3. Select **Photos**. It works like the device's **Photos** tab: choose photos, choose a HEIC option, then select **Export**.
+
+> [!NOTE]
+> With iCloud Photos on, photos are kept in iCloud, not in the backup. The **Photos** tab then shows few or no photos.
+
+### Compare two backups
+
+1. Select **Backups** in the sidebar.
+2. On a backup's row, select **Compare** (two arrows). It appears when the device has more than one backup.
+3. Choose the **Older** and **Newer** backup, then select **Compare**.
+
+iDeviceX lists, for each kind of data, what was added, removed or changed: photos and videos, apps, messages and WhatsApp chats, contacts, notes, calendar events, calls, voicemail, voice memos and Safari bookmarks. Encrypted backups need their password, unless it is saved. The backups are not changed.
+
+### Tidy up old versions
+
+Keep-rules are off until you turn them on.
+
+1. Select **Settings** in the sidebar.
+2. Under **Older versions**, tick **Use keep-rules** and set the rules: keep every version for some days, then one a week, then one a month, then one a year.
+3. Select **Backups** in the sidebar, then **Tidy up versions…**. The device's **Backup** tab has the same button.
+4. Read the list of versions the rules don't keep, then select **Move to Trash** (**Move to Recycle Bin** on Windows).
+
+The latest backup of each device is always kept. Files a removed version shares with versions you keep stay in those versions.
 
 ### Change where backups are kept
 
@@ -337,6 +387,9 @@ A copy run from source or built on your own computer shows the version `v0.0.0-d
     cargo clippy --all-targets
     cd ..
     npm run check
+    npm run test:ui
+
+`npm run test:ui` builds the interface and opens it in Playwright's Chromium, with the made-up data in `assets/screenshot-mock.js` in place of the Rust side. The first time, install the browser with `npx playwright install chromium`. The release workflow runs these tests too.
 
 The built app also checks itself without opening a window:
 
@@ -407,6 +460,12 @@ flowchart LR
 - `heic.rs`: HEIC to JPEG or PNG with the system's own converter.
 - `secrets.rs`: saved backup passwords in the system's password store.
 - `backup.rs`: backups, versions, restore and export.
+- `backupphotos.rs`: the **Photos** tab of an open backup: the camera roll, albums, previews and export.
+- `compare.rs`: **Compare**: two backups of a device, compared by their data.
+- `reminders.rs`, `health.rs`: Reminders and Health data from backups.
+- `history.rs`: battery health over time, in `battery-history.json`.
+- `verify.rs`: **Verify**: every file of a backup is there, the right size and readable.
+- `datacheck.rs`: **Check data**: reads each kind of data in an open backup and reports how it went.
 - `partial.rs`: restoring only some data: a fresh backup, a working copy with the chosen data replaced, then a restore.
 - `backupread.rs`: opening and unlocking backups, and copying files out of them.
 - `backupdata.rs`: messages and contacts from backups, and their exports.

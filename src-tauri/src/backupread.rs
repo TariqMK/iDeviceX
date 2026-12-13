@@ -155,6 +155,34 @@ pub(crate) fn encrypt_padded(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String>
     Ok(buf)
 }
 
+/// Whether the end of an encrypted file decrypts to valid PKCS#7 padding with `key`: a quick
+/// check that the key is right and the file is whole, without decrypting all of it.
+pub(crate) fn last_block_ok(key: &[u8], path: &Path) -> std::io::Result<bool> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    if len < 16 || len % 16 != 0 {
+        return Ok(false);
+    }
+    let (iv, at) = if len >= 32 { (None, len - 32) } else { (Some([0u8; 16]), 0) };
+    f.seek(SeekFrom::Start(at))?;
+    let mut buf = vec![0u8; (len - at) as usize];
+    f.read_exact(&mut buf)?;
+    let (iv, block) = match iv {
+        Some(z) => (z, &mut buf[..16]),
+        None => {
+            let (a, b) = buf.split_at_mut(16);
+            (<[u8; 16]>::try_from(&*a).unwrap(), b)
+        }
+    };
+    let Ok(mut dec) = Aes256CbcDec::new_from_slices(key, &iv) else {
+        return Ok(false);
+    };
+    dec.decrypt_block_mut(GenericArray::from_mut_slice(block));
+    let pad = block[15] as usize;
+    Ok((1..=16).contains(&pad) && block[16 - pad..].iter().all(|b| *b as usize == pad))
+}
+
 /// Decrypts AES-256-CBC with a zero IV, in place. The length must be a multiple of 16.
 fn cbc_decrypt(dec: &mut Aes256CbcDec, buf: &mut [u8]) {
     for block in buf.as_chunks_mut::<16>().0 {
@@ -175,7 +203,7 @@ type Job = (String, String, PathBuf, Meta);
 #[derive(Default, Clone)]
 pub(crate) struct Meta {
     pub(crate) size: u64,
-    modified_ms: i64,
+    pub(crate) modified_ms: i64,
     pub(crate) key: Option<Vec<u8>>,
 }
 
@@ -497,6 +525,24 @@ impl Session {
         let tmp = self.root.join("Manifest.db.idevicex-part");
         std::fs::write(&tmp, out).map_err(|e| format!("Could not write {}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &dest).map_err(|e| format!("Could not save {}: {e}", dest.display()))
+    }
+
+    /// Every file the backup lists: (domain, path, record). For verification.
+    pub(crate) fn all_files(&self) -> Result<Vec<(String, String, Vec<u8>)>, String> {
+        let db = self.db.lock().unwrap();
+        let mut st = db
+            .prepare("SELECT domain, relativePath, file FROM Files WHERE flags = 1")
+            .map_err(|e| e.to_string())?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?.unwrap_or_default(),
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(Result::ok).collect())
     }
 
     pub fn file_count(&self) -> u64 {

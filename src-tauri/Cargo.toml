@@ -62,6 +62,8 @@ unicode-bidi = "0.3"
 fontdb = "0.23"
 # Random file keys when partial restore encrypts a file for the device's backup.
 getrandom = "0.3"
+# Free space on the drive that holds the backups, checked before a backup.
+fs4 = "1"
 # The update check: one HTTPS request, with certificates checked by the operating system
 # (rustls-platform-verifier) and ring for crypto, which idevice already uses.
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }

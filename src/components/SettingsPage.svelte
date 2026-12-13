@@ -1,13 +1,31 @@
-<!-- Settings: backup folder, data folder location, privacy and About with View Logs, Report a Problem and Licences. -->
+<!-- Settings: backup folder, keep-rules for older versions, data folder location, privacy and About with View Logs, Report a Problem and Licences. -->
 <script lang="ts">
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { Bug, FileText, FolderOpen, FolderSearch, Scale } from "@lucide/svelte";
   import { help } from "../lib/help";
-  import { api, errText, fileManager, type AppInfo } from "../lib/api";
+  import { onMount } from "svelte";
+  import { api, errText, fileManager, type AppInfo, type KeepRules } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
   let { info, onInfo }: { info: AppInfo | null; onInfo: (i: AppInfo) => void } = $props();
+
+  let rules = $state<KeepRules | null>(null);
+  let rulesError = $state("");
+  onMount(() => {
+    api.keepRules().then((r) => (rules = r)).catch((e) => (rulesError = errText(e)));
+  });
+  async function saveRules() {
+    if (!rules) return;
+    const clamp = (n: number, max: number) => Math.min(max, Math.max(0, Math.round(Number(n) || 0)));
+    rules = { ...rules, days: clamp(rules.days, 3650), weeks: clamp(rules.weeks, 520), months: clamp(rules.months, 1200) };
+    try {
+      await api.setKeepRules(rules);
+      rulesError = "";
+    } catch (e) {
+      rulesError = errText(e);
+    }
+  }
 
   async function choose() {
     const dir = await open({ directory: true, title: "Choose the backup folder" });
@@ -37,6 +55,25 @@
         <button class="btn quiet" onclick={() => revealItemInDir(info!.backup_root)}><FolderSearch size={16} strokeWidth={1.5} />Show in {fileManager}</button>
         {#if info.backup_folder}<button class="btn quiet" onclick={() => setFolder("")}>Use default</button>{/if}
       </div>
+    </section>
+
+    <section class="block">
+      <h2 class="section-title">Older versions</h2>
+      <p class="t-2">
+        Each backup is kept as a version. Keep-rules choose which older versions to keep, so the backup folder doesn't keep growing.
+        Nothing is removed until you select <strong>Tidy up versions…</strong> on the Backups page and confirm. Removed versions go to the Trash.
+      </p>
+      {#if rules}
+        <label class="check"><input type="checkbox" bind:checked={rules.enabled} onchange={saveRules} />Use keep-rules</label>
+        <div class="rules" class:off={!rules.enabled}>
+          <label>Keep every version for <input type="number" min="0" bind:value={rules.days} onchange={saveRules} disabled={!rules.enabled} /> days,</label>
+          <label>then one a week for <input type="number" min="0" bind:value={rules.weeks} onchange={saveRules} disabled={!rules.enabled} /> weeks,</label>
+          <label>then one a month for <input type="number" min="0" bind:value={rules.months} onchange={saveRules} disabled={!rules.enabled} /> months,</label>
+          <label class="check"><input type="checkbox" bind:checked={rules.yearly} onchange={saveRules} disabled={!rules.enabled} />then one a year.</label>
+        </div>
+        <p class="t-muted small">The latest backup of each device is always kept.</p>
+      {/if}
+      {#if rulesError}<p class="notice bad">{rulesError}</p>{/if}
     </section>
 
     <section class="block">
@@ -84,6 +121,43 @@
   }
   .block {
     margin-bottom: 32px;
+  }
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .rules {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 8px 0 0 24px;
+  }
+  .rules .check {
+    margin-top: 0;
+  }
+  .rules.off {
+    opacity: 0.5;
+  }
+  .rules label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .rules input[type="number"] {
+    width: 72px;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--text);
+    font: inherit;
+  }
+  .small {
+    font-size: 12px;
+    margin-top: 8px;
   }
   .block .section-title {
     margin-bottom: 4px;

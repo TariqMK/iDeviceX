@@ -5,19 +5,26 @@ mod applog;
 mod apps;
 mod backup;
 mod backupdata;
+mod backupphotos;
 mod backupread;
+mod compare;
+mod datacheck;
 mod device;
 mod exportall;
 mod files;
+mod health;
 mod heic;
+mod history;
 mod notes;
 mod ops;
 mod partial;
 mod pdf;
 mod records;
+mod reminders;
 mod secrets;
 mod tools;
 mod update;
+mod verify;
 mod whatsapp;
 
 use appdata::Settings;
@@ -131,6 +138,61 @@ fn set_backup_folder(state: State<AppState>, folder: String) -> R<String> {
     Ok(s.backup_root(&state.data).to_string_lossy().into())
 }
 
+#[tauri::command]
+fn keep_rules(state: State<AppState>) -> appdata::KeepRules {
+    state.settings.lock().unwrap().keep_rules.clone()
+}
+
+#[tauri::command]
+fn set_keep_rules(state: State<AppState>, rules: appdata::KeepRules) -> R<()> {
+    state.ready()?;
+    let mut s = state.settings.lock().unwrap();
+    let mut next = s.clone();
+    next.keep_rules = rules;
+    appdata::save_settings(&state.data, &next)?;
+    log::info!("Setting: keep rules = {:?}", next.keep_rules);
+    *s = next;
+    Ok(())
+}
+
+/// Versions the keep-rules would remove, for one device or (no udid) all. Nothing is removed.
+#[tauri::command]
+async fn tidy_preview(state: State<'_, AppState>, udid: Option<String>) -> R<Vec<backup::BackupEntry>> {
+    let roots = state.backup_roots();
+    let rules = state.settings.lock().unwrap().keep_rules.clone();
+    blocking(move || Ok(backup::tidy_preview(&roots, udid.as_deref(), &rules))).await
+}
+
+/// Moves to the Trash the chosen versions that the keep-rules still say can go. Anything else
+/// passed in is left alone, so a stale list in the window can never remove a version to keep.
+#[tauri::command]
+async fn tidy_versions(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>, op_id: String) -> R<String> {
+    let roots = state.backup_roots();
+    let rules = state.settings.lock().unwrap().keep_rules.clone();
+    with_progress(app, &state, &op_id, move |t, p| {
+        let allowed: std::collections::HashSet<String> =
+            backup::tidy_preview(&roots, None, &rules).into_iter().map(|b| b.path).collect();
+        let picked: Vec<&String> = paths.iter().filter(|x| allowed.contains(*x)).collect();
+        let total = picked.len() as u64;
+        let mut done = 0u64;
+        for path in picked {
+            if t.is_cancelled() {
+                break;
+            }
+            p(done, total, "Moving old versions to the Trash…");
+            backup::delete(Path::new(path), &roots)?;
+            log::info!("Keep rules: moved {path} to the Trash");
+            done += 1;
+        }
+        Ok(format!(
+            "Moved {} to the {}.",
+            plural(done as usize, "old version"),
+            if cfg!(windows) { "Recycle Bin" } else { "Trash" }
+        ))
+    })
+    .await
+}
+
 #[derive(Serialize)]
 struct DeviceFolder {
     path: String,
@@ -195,14 +257,34 @@ async fn list_devices() -> R<Vec<device::DeviceSummary>> {
 
 /// Reads the Overview page. Sends an "overview-step" event with what is being read now.
 #[tauri::command]
-async fn device_overview(app: AppHandle, udid: String) -> R<device::Overview> {
+async fn device_overview(app: AppHandle, state: State<'_, AppState>, udid: String) -> R<device::Overview> {
     let step = |message: &str| {
         let _ = app.emit(
             "overview-step",
             serde_json::json!({ "udid": udid, "message": message }),
         );
     };
-    device::overview(&udid, step).await
+    let o = device::overview(&udid, step).await?;
+    // Battery health over time, kept in the data folder (one reading per day).
+    if state.ready().is_ok() {
+        history::record(&state.data, &udid, &o.battery);
+    }
+    Ok(o)
+}
+
+#[tauri::command]
+async fn wifi_sync(udid: String) -> R<bool> {
+    device::wifi_sync(&udid).await
+}
+
+#[tauri::command]
+async fn set_wifi_sync(udid: String, on: bool) -> R<()> {
+    device::set_wifi_sync(&udid, on).await
+}
+
+#[tauri::command]
+fn battery_history(state: State<AppState>, udid: String) -> Vec<history::Entry> {
+    history::read(&state.data, &udid)
 }
 
 #[tauri::command]
@@ -623,9 +705,78 @@ async fn start_backup(
     state.ready()?;
     let token = state.ops.start(&op_id);
     let rep = Reporter::new(&app, &op_id);
-    let r = backup::run_backup(&udid, &state.root_for(&udid), &rep, &token).await;
+    let root = state.root_for(&udid);
+    let r = backup::run_backup(&udid, &root, &rep, &token).await;
+    // Check the new backup straight away when it can be read without asking: not encrypted, or
+    // its password is saved. A failed check never fails the backup; it is reported with it.
+    let r = match r {
+        Ok(done) => {
+            let dir = root.join(&udid);
+            let rep2 = rep.clone();
+            let t = token.clone();
+            let u = udid.clone();
+            let check = tokio::task::spawn_blocking(move || -> Option<String> {
+                let s = match backupread::Session::open(&dir, None) {
+                    Ok(s) => s,
+                    Err(e) if e == backupread::PASSWORD_NEEDED => {
+                        backupread::Session::open(&dir, Some(&secrets::get(&u)?)).ok()?
+                    }
+                    Err(e) => return Some(format!("The backup could not be checked: {e}")),
+                };
+                rep2.force(0, 0, false, "Checking the backup…");
+                verify::verify(&s, &t, &|d, n, m| rep2.report(d, n, false, m.to_string()))
+                    .map(|r| r.summary())
+                    .ok()
+            })
+            .await
+            .ok()
+            .flatten();
+            Ok(match check {
+                Some(c) => format!("{done} {c}"),
+                None => done,
+            })
+        }
+        e => e,
+    };
     state.ops.finish(&op_id);
     r
+}
+
+/// Free space for the next backup of a device and about how much it may need.
+/// `device_used` is the data in use on the device, from its Overview.
+#[tauri::command]
+async fn backup_space(state: State<'_, AppState>, udid: String, device_used: Option<u64>) -> R<backup::Space> {
+    let root = state.root_for(&udid);
+    blocking(move || Ok(backup::space_for(&root, &udid, device_used))).await
+}
+
+/// Checks a backup: every listed file is there, the right size, and (encrypted) decrypts.
+/// With no password typed, a saved one is used. Reads only.
+#[tauri::command]
+async fn verify_backup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    password: Option<String>,
+    op_id: String,
+) -> R<String> {
+    let roots = state.backup_roots();
+    let p = PathBuf::from(&path);
+    with_progress(app, &state, &op_id, move |t, prog| {
+        let entry = backup::known(&p, &roots)?;
+        let typed = password.filter(|x| !x.is_empty());
+        prog(0, 0, "Opening the backup…");
+        let s = match (typed, entry.encrypted == Some(true)) {
+            (Some(pw), _) => backupread::Session::open(&p, Some(&pw))?,
+            (None, true) => match secrets::get(&entry.udid) {
+                Some(saved) => backupread::Session::open(&p, Some(&saved))?,
+                None => return Err(backupread::PASSWORD_NEEDED.into()),
+            },
+            (None, false) => backupread::Session::open(&p, None)?,
+        };
+        Ok(verify::verify(&s, t, prog)?.summary())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -865,6 +1016,9 @@ struct BackupContents {
     voicemail: bool,
     memos: bool,
     safari: bool,
+    photos: bool,
+    reminders: bool,
+    health: bool,
 }
 
 /// Which data views a backup can show.
@@ -882,6 +1036,9 @@ async fn backup_contents(state: State<'_, AppState>, id: String) -> R<BackupCont
         voicemail: records::has_voicemail(&s),
         memos: records::has_memos(&s),
         safari: records::has_safari(&s),
+        photos: backupphotos::has_photos(&s),
+        reminders: reminders::has_reminders(&s),
+        health: health::has_health(&s),
     })
     .await
     .map_err(|e| e.to_string())
@@ -1075,6 +1232,142 @@ async fn backup_export_notes(
         Ok(format!("Exported {} to {}.", plural(n as usize, "note"), folder_name(&root)))
     })
     .await
+}
+
+#[tauri::command]
+async fn backup_photos(state: State<'_, AppState>, id: String) -> R<Vec<files::Photo>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || backupphotos::photos(&s)).await
+}
+
+#[tauri::command]
+async fn backup_photo_albums(state: State<'_, AppState>, id: String) -> R<Vec<files::Album>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || backupphotos::albums(&s)).await
+}
+
+#[tauri::command]
+async fn backup_photo_thumbs(state: State<'_, AppState>, id: String, paths: Vec<String>) -> R<Vec<(String, Option<String>)>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || Ok(backupphotos::previews(&s, &paths))).await
+}
+
+/// Copies photos out of an open backup, converting HEIC to "jpeg" or "png" if asked.
+#[tauri::command]
+async fn backup_export_photos(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    paths: Vec<String>,
+    dest: String,
+    convert: Option<String>,
+    op_id: String,
+) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    with_progress(app, &state, &op_id, move |t, p| {
+        let (files, bytes, written) = backupphotos::export(&s, &paths, Path::new(&dest), t, p)?;
+        let mut msg = summary("Copied", files, bytes);
+        if let Some(fmt) = convert.filter(|f| f == "jpeg" || f == "png") {
+            let png = fmt == "png";
+            let (done, kept) = heic::convert_exported(&written, png, t, &|n, total| {
+                p(n, total, &format!("Converting {n} of {total} HEIC photos"))
+            });
+            if done > 0 {
+                msg.push_str(&format!(" Converted {} to {}.", plural(done as usize, "HEIC photo"), if png { "PNG" } else { "JPEG" }));
+            }
+            if kept > 0 {
+                msg.push_str(&format!(" {} could not be converted and stayed HEIC.", plural(kept as usize, "photo")));
+            }
+        }
+        Ok(msg)
+    })
+    .await
+}
+
+/// Opens a known backup for reading: with the typed password, else the saved one.
+fn open_known(path: &Path, roots: &[PathBuf], password: Option<&str>) -> R<backupread::Session> {
+    let entry = backup::known(path, roots)?;
+    let typed = password.filter(|x| !x.is_empty());
+    match (typed, entry.encrypted == Some(true)) {
+        (Some(pw), _) => backupread::Session::open(path, Some(pw)),
+        (None, true) => match secrets::get(&entry.udid) {
+            Some(saved) => backupread::Session::open(path, Some(&saved)),
+            None => Err(backupread::PASSWORD_NEEDED.into()),
+        },
+        (None, false) => backupread::Session::open(path, None),
+    }
+}
+
+/// Compares two backups of a device by their data. One password is tried for both, as
+/// versions of a device usually share it; a saved password is used when none is typed.
+#[tauri::command]
+async fn compare_backups(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    old_path: String,
+    new_path: String,
+    password: Option<String>,
+    op_id: String,
+) -> R<Vec<compare::Section>> {
+    let roots = state.backup_roots();
+    with_progress(app, &state, &op_id, move |t, p| {
+        p(0, 0, "Opening the older backup…");
+        let old = open_known(Path::new(&old_path), &roots, password.as_deref())?;
+        p(0, 0, "Opening the newer backup…");
+        let new = open_known(Path::new(&new_path), &roots, password.as_deref())?;
+        compare::compare(&old, &new, t, p)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn backup_reminders(state: State<'_, AppState>, id: String) -> R<Vec<reminders::Reminder>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || reminders::reminders(&s)).await
+}
+
+/// Saves reminders (all, or those with the given IDs) as "csv" or "ics".
+#[tauri::command]
+async fn backup_save_reminders(state: State<'_, AppState>, id: String, path: String, format: String, ids: Vec<String>) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || {
+        let all = reminders::reminders(&s)?;
+        let picked: Vec<&reminders::Reminder> = all.iter().filter(|r| ids.is_empty() || ids.contains(&r.id)).collect();
+        save_text(&path, if format == "csv" { reminders::csv(&picked) } else { reminders::ics(&picked) })?;
+        Ok(format!("Saved {}.", plural(picked.len(), "reminder")))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn backup_health(state: State<'_, AppState>, id: String) -> R<Vec<health::Kind>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || health::kinds(&s)).await
+}
+
+/// One value per day for a kind of Health data, up to the last `limit` days with data.
+#[tauri::command]
+async fn backup_health_days(state: State<'_, AppState>, id: String, code: i64, limit: usize) -> R<Vec<health::Day>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || health::days(&s, code, limit)).await
+}
+
+/// Saves Health measurements (all, or one kind) as a CSV file.
+#[tauri::command]
+async fn backup_save_health(app: AppHandle, state: State<'_, AppState>, id: String, path: String, code: Option<i64>, op_id: String) -> R<String> {
+    let s = open_backup(&state, &id)?;
+    with_progress(app, &state, &op_id, move |t, p| {
+        let n = health::export_csv(&s, code, Path::new(&path), t, p)?;
+        Ok(format!("Saved {}.", plural(n as usize, "measurement")))
+    })
+    .await
+}
+
+/// Reads every kind of data an open backup can show and reports how each went.
+#[tauri::command]
+async fn backup_check(state: State<'_, AppState>, id: String) -> R<Vec<datacheck::Item>> {
+    let s = open_backup(&state, &id)?;
+    blocking(move || Ok(datacheck::check(&s))).await
 }
 
 /// The kinds of data an open backup can put back on a device (partial restore).
@@ -1548,6 +1841,26 @@ pub fn run() {
             backup_export_all,
             backup_restorable,
             restore_selected,
+            verify_backup,
+            backup_space,
+            keep_rules,
+            set_keep_rules,
+            tidy_preview,
+            tidy_versions,
+            backup_check,
+            battery_history,
+            wifi_sync,
+            set_wifi_sync,
+            backup_reminders,
+            backup_save_reminders,
+            backup_health,
+            backup_health_days,
+            backup_save_health,
+            compare_backups,
+            backup_photos,
+            backup_photo_albums,
+            backup_photo_thumbs,
+            backup_export_photos,
         ])
         .build(context())
         .expect("error while starting iDeviceX")

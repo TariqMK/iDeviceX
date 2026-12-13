@@ -41,6 +41,8 @@ class Ui {
   undo = $state<string | null>(null);
   /** The backup being browsed, shown in place of the current page. */
   browse = $state<BackupEntry | null>(null);
+  /** The backup to compare with an older one, shown in place of the current page. */
+  compare = $state<BackupEntry | null>(null);
 
   constructor() {
     listen<{ op_id: string; done: number; total: number; bytes: boolean; message: string }>("op-progress", (e) => {

@@ -1,14 +1,22 @@
-<!-- Device overview: storage and battery gauges, device details and export of the details. -->
+<!-- Device overview: storage and battery gauges, battery health over time, device details and export of the details. -->
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { save } from "@tauri-apps/plugin-dialog";
   import { Check, Copy, FileText, LoaderCircle, Pencil, RefreshCw } from "@lucide/svelte";
-  import { api, bytes, errText, type Overview } from "../lib/api";
+  import { api, bytes, errText, type BatteryEntry, type Overview } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
   let { udid, onChanged }: { udid: string; onChanged: () => void } = $props();
   let o = $state<Overview | null>(null);
+  let history = $state<BatteryEntry[]>([]);
+  // The health line: one point per saved day, scaled to the range seen (at least 10 points tall).
+  let points = $derived(history.filter((h) => h.health_percent != null));
+  let lo = $derived(Math.min(...points.map((p) => p.health_percent!), 100) - 2);
+  let hi = $derived(Math.max(...points.map((p) => p.health_percent!), lo + 10));
+  let line = $derived(
+    points.map((p, i) => `${points.length === 1 ? 50 : (i / (points.length - 1)) * 100},${100 - ((p.health_percent! - lo) / (hi - lo)) * 100}`).join(" "),
+  );
   let error = $state("");
   let loading = $state(true);
 
@@ -35,6 +43,8 @@
     try {
       o = await api.overview(udid);
       error = "";
+      // Read after the Overview, which saves today's reading.
+      history = await api.batteryHistory(udid).catch(() => []);
     } catch (e) {
       error = errText(e);
     }
@@ -166,6 +176,20 @@
           </dd>
         </div>
       </dl>
+      {#if points.length > 1}
+        <div class="history">
+          <span class="t-muted small">Battery health over time</span>
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Battery health over time">
+            <polyline points={line} fill="none" vector-effect="non-scaling-stroke" />
+          </svg>
+          <div class="axis t-muted">
+            <span>{points[0].day} · {points[0].health_percent}%</span>
+            <span>{points.at(-1)?.day} · {points.at(-1)?.health_percent}%</span>
+          </div>
+        </div>
+      {:else}
+        <p class="t-muted small">iDeviceX saves the battery health each day you connect, to show it over time.</p>
+      {/if}
     </section>
   </div>
 
@@ -220,6 +244,28 @@
     gap: 16px;
   }
   .plate,
+  .history {
+    margin-top: 16px;
+  }
+  .history svg {
+    width: 100%;
+    height: 64px;
+    display: block;
+    margin-top: 6px;
+  }
+  .history polyline {
+    stroke: var(--accent);
+    stroke-width: 2;
+  }
+  .axis {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    margin-top: 4px;
+  }
+  .small {
+    font-size: 12px;
+  }
   .battery {
     padding: 24px;
   }

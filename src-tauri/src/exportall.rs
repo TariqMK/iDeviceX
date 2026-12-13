@@ -24,6 +24,8 @@ pub struct AllOptions {
     pub voicemail: bool,
     pub memos: bool,
     pub safari: bool,
+    pub reminders: bool,
+    pub health: bool,
     /// Message attachments, and the audio of voicemail and voice memos.
     pub attachments: bool,
     /// Chats and notes as PDF as well as HTML.
@@ -64,6 +66,8 @@ pub fn export_all(
         ("Voicemail", o.voicemail && records::has_voicemail(s)),
         ("Voice Memos", o.memos && records::has_memos(s)),
         ("Safari", o.safari && records::has_safari(s)),
+        ("Reminders", o.reminders && crate::reminders::has_reminders(s)),
+        ("Health", o.health && crate::health::has_health(s)),
     ];
     let todo: Vec<&str> = parts.iter().filter(|p| p.1).map(|p| p.0).collect();
     if todo.is_empty() {
@@ -160,6 +164,18 @@ pub fn export_all(
                     n(reading.len(), "Reading List item")
                 )
             }
+            "Reminders" => {
+                let all = crate::reminders::reminders(s)?;
+                // Reminders without a due date are kept: a date range would hide open to-dos.
+                let picked: Vec<&crate::reminders::Reminder> = all.iter().filter(|x| x.due == 0 || r.has(x.due)).collect();
+                write(&root.join("Reminders.csv"), crate::reminders::csv(&picked))?;
+                write(&root.join("Reminders.ics"), crate::reminders::ics(&picked))?;
+                format!("Reminders: {}", n(picked.len(), "reminder"))
+            }
+            "Health" => {
+                let rows = crate::health::export_csv(s, None, &root.join("Health.csv"), cancel, &inner)?;
+                format!("Health: {}", n(rows as usize, "measurement"))
+            }
             _ => continue,
         };
         done_lines.push(line);
@@ -187,6 +203,8 @@ mod tests {
             voicemail: true,
             memos: true,
             safari: true,
+            reminders: true,
+            health: true,
             attachments: true,
             pdf: false,
             // 2026-12-08 00:00 UTC onwards.

@@ -2,7 +2,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { ArrowLeft, Download, File, Folder, FolderDown, LoaderCircle, Lock, RotateCcw } from "@lucide/svelte";
+  import { ArrowLeft, Download, File, Folder, FolderDown, ListChecks, LoaderCircle, Lock, RotateCcw } from "@lucide/svelte";
   import { api, bytes, errText, when, type BackupContents, type BackupEntry, type BEntry, type OpenedBackup } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
   import { forgotPassword } from "../lib/help";
@@ -14,7 +14,11 @@
   import BackupRecordings from "./BackupRecordings.svelte";
   import BackupSafari from "./BackupSafari.svelte";
   import ExportAllPanel from "./ExportAllPanel.svelte";
+  import Photos from "./Photos.svelte";
+  import BackupReminders from "./BackupReminders.svelte";
+  import BackupHealth from "./BackupHealth.svelte";
   import RestoreSelectedPanel from "./RestoreSelectedPanel.svelte";
+  import DataCheckPanel from "./DataCheckPanel.svelte";
 
   let { backup }: { backup: BackupEntry } = $props();
 
@@ -34,19 +38,31 @@
   let contents = $state<BackupContents | null>(null);
   let exportAll = $state(false);
   let restoreSome = $state(false);
+  let checking = $state(false);
+  /** Shows one panel at a time above the tabs. */
+  function panel(which: "check" | "restore" | "export") {
+    const open = { check: checking, restore: restoreSome, export: exportAll }[which];
+    checking = restoreSome = exportAll = false;
+    if (which === "check") checking = !open;
+    if (which === "restore") restoreSome = !open;
+    if (which === "export") exportAll = !open;
+  }
 
   // Tab names, in order, for each kind of data a backup can hold.
   const TABS: [keyof BackupContents, string][] = [
+    ["photos", "Photos"],
     ["messages", "Messages"],
     ["whatsapp", "WhatsApp"],
     ["whatsapp_business", "WhatsApp Business"],
     ["contacts", "Contacts"],
     ["calendars", "Calendars"],
+    ["reminders", "Reminders"],
     ["notes", "Notes"],
     ["calls", "Calls"],
     ["voicemail", "Voicemail"],
     ["memos", "Voice Memos"],
     ["safari", "Safari"],
+    ["health", "Health"],
   ];
 
   const key = (e: BEntry) => `${e.domain}\u0000${e.path}`;
@@ -171,8 +187,9 @@
     {#if session && contents && tabs.length > 1}
       <span class="spacer"></span>
       <div class="head-actions">
-        <button class="btn" onclick={() => ((restoreSome = !restoreSome), (exportAll = false))}><RotateCcw size={16} strokeWidth={1.5} />Restore selected data…</button>
-        <button class="btn" onclick={() => ((exportAll = !exportAll), (restoreSome = false))}><FolderDown size={16} strokeWidth={1.5} />Export everything…</button>
+        <button class="btn" onclick={() => panel("check")}><ListChecks size={16} strokeWidth={1.5} />Check data</button>
+        <button class="btn" onclick={() => panel("restore")}><RotateCcw size={16} strokeWidth={1.5} />Restore selected data…</button>
+        <button class="btn" onclick={() => panel("export")}><FolderDown size={16} strokeWidth={1.5} />Export everything…</button>
       </div>
     {/if}
   </header>
@@ -182,6 +199,9 @@
   {:else if !session}
     <p class="t-2 status"><LoaderCircle size={16} strokeWidth={1.5} class="spin" />{status}</p>
   {:else}
+    {#if checking}
+      <DataCheckPanel id={session.id} onClose={() => (checking = false)} />
+    {/if}
     {#if restoreSome}
       <RestoreSelectedPanel id={session.id} deviceName={backup.device_name} date={backup.date} onClose={() => (restoreSome = false)} />
     {/if}
@@ -195,7 +215,9 @@
         {/each}
       </div>
     {/if}
-    {#if tab === "Messages"}
+    {#if tab === "Photos"}
+      <Photos backupId={session.id} />
+    {:else if tab === "Messages"}
       <BackupMessages id={session.id} />
     {:else if tab === "WhatsApp"}
       <BackupMessages id={session.id} source="whatsapp" />
@@ -213,6 +235,10 @@
       <BackupRecordings id={session.id} kind="voicemail" />
     {:else if tab === "Voice Memos"}
       <BackupRecordings id={session.id} kind="memos" />
+    {:else if tab === "Reminders"}
+      <BackupReminders id={session.id} deviceName={session.device_name} />
+    {:else if tab === "Health"}
+      <BackupHealth id={session.id} deviceName={session.device_name} />
     {:else if tab === "Safari"}
       <BackupSafari id={session.id} deviceName={session.device_name} />
     {:else}

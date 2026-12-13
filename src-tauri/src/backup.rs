@@ -466,6 +466,110 @@ fn same_backup(a: &Path, b: &Path) -> bool {
     saved(a).is_some_and(|x| Some(x) == saved(b))
 }
 
+// ---------- Keep-rules ----------
+
+/// Which versions the rules would remove, from (version, date in ms since 1970). The newest is
+/// always kept. Within each later span, the newest version of each week, month or year is kept.
+pub fn versions_to_remove<T: Clone>(versions: &[(T, i64)], rules: &crate::appdata::KeepRules, now_ms: i64) -> Vec<T> {
+    use chrono::{DateTime, Datelike, Local};
+    if !rules.enabled {
+        return vec![];
+    }
+    const DAY: i64 = 86_400_000;
+    let all_until = rules.days as i64 * DAY;
+    let weekly_until = all_until + rules.weeks as i64 * 7 * DAY;
+    let monthly_until = weekly_until + (rules.months as i64 * 30_437 * DAY) / 1000;
+    let mut sorted: Vec<&(T, i64)> = versions.iter().collect();
+    sorted.sort_by_key(|v| std::cmp::Reverse(v.1));
+    let mut seen = std::collections::HashSet::new();
+    let mut remove = Vec::new();
+    for (i, (v, date)) in sorted.into_iter().enumerate() {
+        let age = now_ms - date;
+        let local: DateTime<Local> = DateTime::from_timestamp_millis(*date).unwrap_or_default().into();
+        let bucket = if i == 0 || age <= all_until {
+            None // kept: the newest, or within the "keep all" span
+        } else if age <= weekly_until {
+            let w = local.iso_week();
+            Some(format!("w{}-{}", w.year(), w.week()))
+        } else if age <= monthly_until {
+            Some(format!("m{}-{}", local.year(), local.month()))
+        } else if rules.yearly {
+            Some(format!("y{}", local.year()))
+        } else {
+            remove.push(v.clone());
+            continue;
+        };
+        if let Some(b) = bucket
+            && !seen.insert(b)
+        {
+            remove.push(v.clone());
+        }
+    }
+    remove
+}
+
+/// The versions (not the latest backups) that the keep-rules would remove, for one device or all.
+pub fn tidy_preview(roots: &[PathBuf], udid: Option<&str>, rules: &crate::appdata::KeepRules) -> Vec<BackupEntry> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let all = list(roots).backups;
+    let mut udids: Vec<String> = all.iter().filter(|b| b.kind == "version").map(|b| b.udid.to_uppercase()).collect();
+    udids.sort();
+    udids.dedup();
+    let mut out = Vec::new();
+    for u in udids.iter().filter(|u| udid.is_none_or(|x| x.eq_ignore_ascii_case(u))) {
+        let mine: Vec<(BackupEntry, i64)> = all
+            .iter()
+            .filter(|b| b.udid.eq_ignore_ascii_case(u) && (b.kind == "version" || b.kind == "current"))
+            .map(|b| (b.clone(), b.date))
+            .collect();
+        // The latest backup counts as the newest, so it is always kept and never offered.
+        out.extend(versions_to_remove(&mine, rules, now).into_iter().filter(|b| b.kind == "version"));
+    }
+    out.sort_by_key(|b| b.date);
+    out
+}
+
+/// Free space for the next backup of a device, and how much it may need.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Space {
+    /// Free bytes on the drive that holds the backups; None when it cannot be read.
+    pub free: Option<u64>,
+    /// About how many bytes the backup may need; 0 when unknown.
+    pub needed: u64,
+    /// This device has no backup in this folder yet.
+    pub first: bool,
+}
+
+/// A later backup copies only what changed since the last one: usually well under this.
+const LATER_BACKUP: u64 = 2_000_000_000;
+
+/// The space a backup may need. A first backup can be as large as the data in use on the device
+/// (it is usually smaller, as apps and iCloud data are left out); later ones only copy changes.
+pub fn needed_space(first: bool, device_used: Option<u64>) -> u64 {
+    if first {
+        device_used.unwrap_or(0)
+    } else {
+        LATER_BACKUP
+    }
+}
+
+/// Free space at `dir`, or at the nearest folder above it that exists.
+pub fn free_space_at(dir: &Path) -> Option<u64> {
+    let mut p = Some(dir);
+    while let Some(d) = p {
+        if d.exists() {
+            return fs4::available_space(d).ok();
+        }
+        p = d.parent();
+    }
+    None
+}
+
+pub fn space_for(root: &Path, udid: &str, device_used: Option<u64>) -> Space {
+    let first = !root.join(udid).join("Manifest.db").exists();
+    Space { free: free_space_at(root), needed: needed_space(first, device_used), first }
+}
+
 /// Total size of a folder in bytes.
 pub fn folder_size(dir: &Path) -> u64 {
     let mut total = 0;
@@ -801,6 +905,76 @@ mod tests {
         assert!(kinds.contains(&"version"));
         assert!(check_known(&cur, &roots).is_ok());
         assert!(check_known(&root.path().join("other"), &roots).is_err());
+    }
+
+    #[test]
+    fn keep_rules_thin_out_older_versions() {
+        use crate::appdata::KeepRules;
+        const DAY: i64 = 86_400_000;
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 13).unwrap().and_hms_opt(12, 0, 0).unwrap()
+            .and_local_timezone(chrono::Local).unwrap().timestamp_millis();
+        // A version every day for 400 days.
+        let v: Vec<(i64, i64)> = (0..400).map(|d| (d, now - d * DAY)).collect();
+        let rules = KeepRules { enabled: true, days: 14, weeks: 12, months: 24, yearly: true };
+        let gone = versions_to_remove(&v, &rules, now);
+        let kept: Vec<i64> = (0..400).filter(|d| !gone.contains(d)).collect();
+        // Every one of the last 14 days.
+        assert!((0..=14).all(|d| kept.contains(&d)));
+        // Then about one a week for 12 weeks, then about one a month.
+        let weekly = kept.iter().filter(|d| **d > 14 && **d <= 14 + 84).count();
+        assert!((12..=13).contains(&weekly), "{weekly}");
+        let monthly = kept.iter().filter(|d| **d > 98).count();
+        assert!((10..=11).contains(&monthly), "{monthly} in about 10 months");
+        // Off: nothing is removed.
+        assert!(versions_to_remove(&v, &KeepRules::default(), now).is_empty());
+        // The newest is always kept, however old.
+        let old = [(1, now - 900 * DAY), (2, now - 950 * DAY)];
+        let strict = KeepRules { enabled: true, days: 0, weeks: 0, months: 0, yearly: false };
+        assert_eq!(versions_to_remove(&old, &strict, now), vec![2]);
+    }
+
+    #[test]
+    fn tidy_preview_never_offers_the_latest_backup() {
+        use crate::appdata::KeepRules;
+        let root = tempfile::tempdir().unwrap();
+        let cur = root.path().join("abc");
+        std::fs::create_dir_all(&cur).unwrap();
+        let info = |secs: i64| {
+            let mut d = Dictionary::new();
+            d.insert("Device Name".into(), Value::String("Phone".into()));
+            d.insert("Target Identifier".into(), Value::String("abc".into()));
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs as u64);
+            d.insert("Last Backup Date".into(), Value::Date(t.into()));
+            d
+        };
+        let never = CancellationToken::new();
+        let now = chrono::Utc::now().timestamp();
+        // Three backups on the same day, a year ago, each saved as a version; the latest is current.
+        for (i, age) in [400, 399, 398].iter().enumerate() {
+            let _ = std::fs::remove_file(cur.join("Info.plist"));
+            write_plist_atomic(&cur.join("Info.plist"), info(now - age * 86_400)).unwrap();
+            link_tree(&cur, &root.path().join(SNAPSHOTS).join("abc").join(format!("v{i}")), &never, &|_| {}).unwrap();
+        }
+        let roots = [root.path().to_path_buf()];
+        let rules = KeepRules { enabled: true, days: 0, weeks: 0, months: 0, yearly: false };
+        let gone = tidy_preview(&roots, None, &rules);
+        assert_eq!(gone.len(), 2, "the two older versions; the latest backup stays");
+        assert!(gone.iter().all(|b| b.kind == "version"));
+        assert!(tidy_preview(&roots, Some("other"), &rules).is_empty());
+    }
+
+    #[test]
+    fn estimates_the_space_a_backup_needs() {
+        assert_eq!(needed_space(true, Some(110_000_000_000)), 110_000_000_000);
+        assert_eq!(needed_space(true, None), 0);
+        assert_eq!(needed_space(false, Some(110_000_000_000)), LATER_BACKUP);
+        let root = tempfile::tempdir().unwrap();
+        // A folder that does not exist yet is measured on the drive it will be made on.
+        let s = space_for(&root.path().join("not/made/yet"), "abc", Some(5));
+        assert!(s.first && s.free.is_some_and(|f| f > 0));
+        std::fs::create_dir_all(root.path().join("abc")).unwrap();
+        std::fs::write(root.path().join("abc/Manifest.db"), b"x").unwrap();
+        assert!(!space_for(root.path(), "abc", Some(5)).first);
     }
 
     #[test]

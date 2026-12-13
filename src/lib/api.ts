@@ -138,6 +138,9 @@ export type BackupContents = {
   voicemail: boolean;
   memos: boolean;
   safari: boolean;
+  photos: boolean;
+  reminders: boolean;
+  health: boolean;
 };
 export type CalendarInfo = { id: number; title: string; color: string; count: number };
 export type CalendarEvent = {
@@ -191,10 +194,57 @@ export type ExportAllOptions = {
   voicemail: boolean;
   memos: boolean;
   safari: boolean;
+  reminders: boolean;
+  health: boolean;
   attachments: boolean;
   pdf: boolean;
   range: DateRange;
 };
+/** Which older versions to keep. Off unless turned on. */
+export type KeepRules = { enabled: boolean; days: number; weeks: number; months: number; yearly: boolean };
+/** One kind of data in a comparison of two backups. items: "+ added", "− removed", "~ changed". */
+export type CompareSection = {
+  name: string;
+  state: "ok" | "absent" | "error";
+  added: number;
+  removed: number;
+  changed: number;
+  items: string[];
+  error: string;
+};
+export type Reminder = {
+  id: string;
+  title: string;
+  notes: string;
+  list: string;
+  due: number;
+  completed: boolean;
+  completed_at: number;
+  created: number;
+  priority: number;
+  flagged: boolean;
+};
+export type HealthKind = {
+  code: number;
+  name: string;
+  unit: string;
+  count: number;
+  first: number;
+  last: number;
+  latest: number | null;
+  total_per_day: boolean;
+};
+export type HealthDay = { day: string; value: number };
+/** One day's battery reading, saved each time the Overview is read. */
+export type BatteryEntry = {
+  day: string;
+  health_percent: number | null;
+  cycle_count: number | null;
+  full_capacity: number | null;
+  design_capacity: number | null;
+};
+/** One line of "Check data": state is "ok", "absent" or "error". */
+export type CheckItem = { name: string; state: "ok" | "absent" | "error"; detail: string };
 /** Kinds of data a partial restore can put back. */
 export type RestoreKind = "contacts" | "calendars" | "notes" | "messages" | "calls" | "safari" | "memos" | "voicemail";
 export type AppInfo = {
@@ -324,6 +374,32 @@ export const api = {
   backupExportNotes: (id: string, ids: number[], dest: string, f: { txt: boolean; html: boolean; pdf: boolean }, opId: string) =>
     invoke<string>("backup_export_notes", { id, ids, dest, ...f, opId }),
   backupRestorable: (id: string) => invoke<RestoreKind[]>("backup_restorable", { id }),
+  keepRules: () => invoke<KeepRules>("keep_rules"),
+  setKeepRules: (rules: KeepRules) => invoke<void>("set_keep_rules", { rules }),
+  tidyPreview: (udid: string | null) => invoke<BackupEntry[]>("tidy_preview", { udid }),
+  tidyVersions: (paths: string[], opId: string) => invoke<string>("tidy_versions", { paths, opId }),
+  backupSpace: (udid: string, deviceUsed: number | null) =>
+    invoke<{ free: number | null; needed: number; first: boolean }>("backup_space", { udid, deviceUsed }),
+  backupPhotos: (id: string) => invoke<Photo[]>("backup_photos", { id }),
+  backupPhotoAlbums: (id: string) => invoke<Album[]>("backup_photo_albums", { id }),
+  backupPhotoThumbs: (id: string, paths: string[]) => invoke<[string, string | null][]>("backup_photo_thumbs", { id, paths }),
+  backupExportPhotos: (id: string, paths: string[], dest: string, convert: "jpeg" | "png" | null, opId: string) =>
+    invoke<string>("backup_export_photos", { id, paths, dest, convert, opId }),
+  compareBackups: (oldPath: string, newPath: string, password: string | null, opId: string) =>
+    invoke<CompareSection[]>("compare_backups", { oldPath, newPath, password, opId }),
+  backupReminders: (id: string) => invoke<Reminder[]>("backup_reminders", { id }),
+  backupSaveReminders: (id: string, path: string, format: "csv" | "ics", ids: string[]) =>
+    invoke<string>("backup_save_reminders", { id, path, format, ids }),
+  backupHealth: (id: string) => invoke<HealthKind[]>("backup_health", { id }),
+  backupHealthDays: (id: string, code: number, limit: number) => invoke<HealthDay[]>("backup_health_days", { id, code, limit }),
+  backupSaveHealth: (id: string, path: string, code: number | null, opId: string) =>
+    invoke<string>("backup_save_health", { id, path, code, opId }),
+  wifiSync: (udid: string) => invoke<boolean>("wifi_sync", { udid }),
+  setWifiSync: (udid: string, on: boolean) => invoke<void>("set_wifi_sync", { udid, on }),
+  batteryHistory: (udid: string) => invoke<BatteryEntry[]>("battery_history", { udid }),
+  backupCheck: (id: string) => invoke<CheckItem[]>("backup_check", { id }),
+  verifyBackup: (path: string, password: string | null, opId: string) =>
+    invoke<string>("verify_backup", { path, password, opId }),
   restoreSelected: (id: string, udid: string, kinds: RestoreKind[], password: string | null, opId: string) =>
     invoke<string>("restore_selected", { id, udid, kinds, password, opId }),
   backupExportAll: (id: string, options: ExportAllOptions, dest: string, opId: string) =>

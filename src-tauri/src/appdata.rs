@@ -55,6 +55,26 @@ pub struct Settings {
     pub device_folders: BTreeMap<String, String>,
     /// Folders that were used for backups before and may still hold some. They stay in the list.
     pub past_folders: Vec<String>,
+    /// Which older versions to keep. Off unless the user turns it on.
+    pub keep_rules: KeepRules,
+}
+
+/// Keep every version for `days`, then one a week for `weeks`, then one a month for `months`,
+/// then (if `yearly`) one a year. The latest backup is always kept.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct KeepRules {
+    pub enabled: bool,
+    pub days: u32,
+    pub weeks: u32,
+    pub months: u32,
+    pub yearly: bool,
+}
+
+impl Default for KeepRules {
+    fn default() -> Self {
+        KeepRules { enabled: false, days: 14, weeks: 12, months: 24, yearly: true }
+    }
 }
 
 impl Settings {

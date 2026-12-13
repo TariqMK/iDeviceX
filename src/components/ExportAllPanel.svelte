@@ -18,6 +18,8 @@
     ["voicemail", "Voicemail"],
     ["memos", "Voice Memos"],
     ["safari", "Safari"],
+    ["reminders", "Reminders"],
+    ["health", "Health"],
   ];
   let available = $derived(kinds.filter(([k]) => contents[k]));
   // svelte-ignore state_referenced_locally

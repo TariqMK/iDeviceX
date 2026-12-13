@@ -1,4 +1,4 @@
-<!-- Photos and videos on the device, grouped by month or shown by album, with export to the computer (HEIC can be converted). -->
+<!-- Photos and videos on the device, or in an open backup (backupId), grouped by month or shown by album, with export to the computer (HEIC can be converted). -->
 <script lang="ts">
   import { onMount } from "svelte";
   import { open } from "@tauri-apps/plugin-dialog";
@@ -7,7 +7,9 @@
   import { api, bytes, errText, type Album, type Photo } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
-  let { udid }: { udid: string } = $props();
+  let { udid = "", backupId = "" }: { udid?: string; backupId?: string } = $props();
+  // A backup holds a copy of the camera roll; the device is never touched from here.
+  let onWhere = $derived(backupId ? "in the backup" : "on the device");
   let photos = $state<Photo[]>([]);
   let thumbs = $state<Record<string, string | null>>({});
   let selected = $state<Set<string>>(new Set());
@@ -48,14 +50,14 @@
       if (e.payload.op_id === id) found = e.payload.done;
     });
     try {
-      photos = await api.listPhotos(udid, id);
+      photos = backupId ? await api.backupPhotos(backupId) : await api.listPhotos(udid, id);
     } catch (e) {
       error = errText(e);
     }
     un();
     loading = false;
     // Albums come from the Photos library database; without it, photos still show by month.
-    api.photoAlbums(udid).then((a) => (albums = a)).catch(() => (albums = []));
+    (backupId ? api.backupPhotoAlbums(backupId) : api.photoAlbums(udid)).then((a) => (albums = a)).catch(() => (albums = []));
   }
 
   // Thumbnails load in small batches as they scroll into view.
@@ -68,7 +70,8 @@
       const batch = queue.splice(0, 24).filter((p) => !(p in thumbs));
       if (!batch.length) continue;
       try {
-        for (const [p, d] of await api.thumbnails(udid, batch)) thumbs[p] = d;
+        const got = backupId ? await api.backupPhotoThumbs(backupId, batch) : await api.thumbnails(udid, batch);
+        for (const [p, d] of got) thumbs[p] = d;
       } catch {
         for (const p of batch) thumbs[p] = null;
       }
@@ -101,7 +104,9 @@
     const dest = await open({ directory: true, title: "Choose where to save the photos" });
     if (!dest || Array.isArray(dest)) return;
     const to = convert === "keep" || !heic.available ? null : convert;
-    await ui.run(`Export ${paths.length} photo${paths.length === 1 ? "" : "s"}`, (id) => api.exportPhotos(udid, paths, dest, to, id));
+    await ui.run(`Export ${paths.length} photo${paths.length === 1 ? "" : "s"}`, (id) =>
+      backupId ? api.backupExportPhotos(backupId, paths, dest, to, id) : api.exportPhotos(udid, paths, dest, to, id),
+    );
   }
 
   onMount(() => {
@@ -144,15 +149,17 @@
   {:else}
     Photos are copied in their original format, such as HEIC.
   {/if}
-  {heic.available ? "" : heic.note} iDeviceX does not change or delete photos on the device.
+  {heic.available ? "" : heic.note} iDeviceX does not change or delete photos {onWhere}.
 </p>
 
 {#if error}
   <p class="notice bad">{error}</p>
 {:else if !loading && !photos.length}
-  <p class="empty">No photos or videos on this device.</p>
+  <p class="empty">
+    {#if backupId}No photos or videos in this backup. With iCloud Photos on, photos are stored in iCloud, not in the backup.{:else}No photos or videos on this device.{/if}
+  </p>
 {:else if !loading && !shown.length}
-  <p class="empty">This album has no photos on the device.</p>
+  <p class="empty">This album has no photos {onWhere}.</p>
 {/if}
 
 {#each groups as g (g.label)}

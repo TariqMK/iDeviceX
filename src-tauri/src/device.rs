@@ -498,6 +498,28 @@ pub async fn rename(udid: &str, name: &str) -> Result<(), String> {
         .map_err(friendly)
 }
 
+/// The lockdown domain that holds the Wi-Fi sync setting.
+const WIRELESS: &str = "com.apple.mobile.wireless_lockdown";
+
+/// Whether the device can be reached over Wi-Fi by computers it trusts ("Wi-Fi sync").
+pub async fn wifi_sync(udid: &str) -> Result<bool, String> {
+    let p = provider(udid).await?;
+    let mut ld = session(&p).await?;
+    let v = ld.get_value(None, Some(WIRELESS)).await.map_err(friendly)?;
+    Ok(v.as_dictionary().and_then(|d| b(d, "EnableWifiConnections")).unwrap_or(false))
+}
+
+/// Turns Wi-Fi sync on or off. The device must be connected by cable to change it.
+pub async fn set_wifi_sync(udid: &str, on: bool) -> Result<(), String> {
+    let p = provider(udid).await?;
+    let mut ld = session(&p).await?;
+    ld.set_value("EnableWifiConnections", Value::Boolean(on), Some(WIRELESS))
+        .await
+        .map_err(friendly)?;
+    log::info!("Wi-Fi sync turned {}", if on { "on" } else { "off" });
+    Ok(())
+}
+
 pub async fn power(udid: &str, action: &str) -> Result<(), String> {
     let p = provider(udid).await?;
     let mut diag = DiagnosticsRelayClient::connect(&p)

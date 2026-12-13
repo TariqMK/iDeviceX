@@ -8,6 +8,7 @@
   import DeviceView from "./components/DeviceView.svelte";
   import BackupsPage from "./components/BackupsPage.svelte";
   import BackupBrowser from "./components/BackupBrowser.svelte";
+  import CompareView from "./components/CompareView.svelte";
   import SettingsPage from "./components/SettingsPage.svelte";
   import OpsPanel from "./components/OpsPanel.svelte";
   import Dialog from "./components/Dialog.svelte";
@@ -35,6 +36,7 @@
   function go(v: string) {
     view = v;
     ui.browse = null;
+    ui.compare = null;
     chosenByUser = true;
   }
 
@@ -95,6 +97,10 @@
   <main class="content">
     {#if info?.data_error}
       <div class="page"><p class="notice bad">{info.data_error}</p></div>
+    {:else if ui.compare}
+      {#key ui.compare.path}
+        <CompareView backup={ui.compare} />
+      {/key}
     {:else if ui.browse}
       {#key ui.browse.path}
         <BackupBrowser backup={ui.browse} />

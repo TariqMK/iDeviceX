@@ -1,8 +1,8 @@
-<!-- Table of backups with Open, Show in folder, Export a copy, Restore and Delete (to the Trash). -->
+<!-- Table of backups with Open, Show in folder, Verify, Compare, Export a copy, Restore and Delete (to the Trash). -->
 <script lang="ts">
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { open } from "@tauri-apps/plugin-dialog";
-  import { Archive, FolderOpen, FolderSearch, Lock, RotateCcw, Trash2 } from "@lucide/svelte";
+  import { Archive, FolderOpen, FolderSearch, GitCompareArrows, Lock, RotateCcw, ShieldCheck, Trash2 } from "@lucide/svelte";
   import { api, bytes, errText, fileManager, trashName, when, type BackupEntry, type DeviceSummary } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
   import { forgotPassword } from "../lib/help";
@@ -39,6 +39,23 @@
     if (b.kind === "current") return b.complete ? "Latest" : "Latest (incomplete)";
     if (b.kind === "version") return "Version";
     return "Finder / Apple Devices";
+  }
+
+  /** Checks that every file of the backup is there and readable. Encrypted backups need their password. */
+  async function verify(b: BackupEntry) {
+    let password: string | null = null;
+    if (b.encrypted && !(await api.savedPassword(b.udid).catch(() => false))) {
+      const v = await ui.ask({
+        title: `Verify the backup of ${b.device_name}?`,
+        body: "iDeviceX checks that every file in the backup is there, complete and readable. This backup is encrypted, so the check needs its password. The backup is not changed.",
+        fields: [{ key: "pw", label: "Backup password", type: "password" }],
+        details: forgotPassword,
+        confirm: "Verify",
+      });
+      if (!v) return;
+      password = v.pw || null;
+    }
+    await ui.run(`Verify the backup of ${b.device_name}`, (id) => api.verifyBackup(b.path, password, id));
   }
 
   async function restore(b: BackupEntry) {
@@ -129,6 +146,14 @@
               <button class="btn quiet" title={`Show in ${fileManager}`} aria-label={`Show in ${fileManager}`} onclick={() => revealItemInDir(b.path)}>
                 <FolderSearch size={16} strokeWidth={1.5} />
               </button>
+              <button class="btn quiet" title="Verify" aria-label="Verify" onclick={() => verify(b)}>
+                <ShieldCheck size={16} strokeWidth={1.5} />
+              </button>
+              {#if backups.some((o) => o.path !== b.path && o.udid.toLowerCase() === b.udid.toLowerCase())}
+                <button class="btn quiet" title="Compare with another backup" aria-label="Compare" onclick={() => (ui.compare = b)}>
+                  <GitCompareArrows size={16} strokeWidth={1.5} />
+                </button>
+              {/if}
               <button class="btn quiet" title="Export a copy" aria-label="Export a copy" onclick={() => exportCopy(b)}>
                 <Archive size={16} strokeWidth={1.5} />
               </button>

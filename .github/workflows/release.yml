@@ -76,6 +76,12 @@ jobs:
           npm run check
           npm run build
 
+      # The real interface in Chromium, with made-up data standing in for the Rust side.
+      - name: UI tests
+        run: |
+          npx playwright install --with-deps chromium
+          node --test "tests/**/*.test.mjs"
+
       - name: Lint
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
