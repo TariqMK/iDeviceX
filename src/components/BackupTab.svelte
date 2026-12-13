@@ -6,6 +6,7 @@
   import { FolderInput, FolderSearch, HardDriveDownload, KeyRound, Lock, LockOpen } from "@lucide/svelte";
   import { api, errText, fileManager, type BackupEntry, type DeviceSummary } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
+  import { forgotPassword, help } from "../lib/help";
   import BackupTable from "./BackupTable.svelte";
 
   let { device }: { device: DeviceSummary } = $props();
@@ -43,6 +44,7 @@
         title: "Turn off backup encryption",
         body: `Enter the backup password${saved ? `, or leave it empty to use the one saved in ${store}` : ""}. The device may also ask for its passcode. Later backups will not include saved passwords, Health data or call history.`,
         fields: [{ key: "pw", label: "Backup password", type: "password" }],
+        details: forgotPassword,
         confirm: "Turn off",
       });
       if (!v) return;
@@ -75,6 +77,7 @@
         { key: "pw2", label: "Repeat new password", type: "password" },
         { ...remember(), value: saved ? "1" : "" },
       ],
+      details: forgotPassword,
       confirm: "Change",
     });
     if (!v) return;
@@ -125,6 +128,12 @@
     <p class="t-2">
       Saves a full backup on this computer. Each backup is kept as a version. Versions share unchanged files, so they use little extra space.
     </p>
+    {#if encrypted && !saved}
+      <p class="notice warn">
+        This device encrypts its backups. To open or restore them, you need its backup password. It may have been set long ago in iTunes or Finder.
+        <button class="link" onclick={help.forgotPassword}>Forgot the password?</button>
+      </p>
+    {/if}
     <button class="btn primary" onclick={backUp} disabled={busy}><HardDriveDownload size={16} strokeWidth={1.5} />Back up now</button>
     {#if folder}
       <div class="where">
@@ -198,6 +207,9 @@
   }
   .saved {
     font-size: 12px;
+  }
+  .warn {
+    font-size: 13px;
   }
   .link {
     border: none;

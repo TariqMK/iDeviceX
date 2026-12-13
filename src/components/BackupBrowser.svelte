@@ -5,6 +5,7 @@
   import { ArrowLeft, Download, File, Folder, FolderDown, LoaderCircle, Lock, RotateCcw } from "@lucide/svelte";
   import { api, bytes, errText, when, type BackupContents, type BackupEntry, type BEntry, type OpenedBackup } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
+  import { forgotPassword } from "../lib/help";
   import BackupMessages from "./BackupMessages.svelte";
   import BackupContacts from "./BackupContacts.svelte";
   import BackupCalendars from "./BackupCalendars.svelte";
@@ -63,7 +64,8 @@
       title: `Unlock the backup of ${backup.device_name}`,
       body:
         note ||
-        "This backup is encrypted. Enter the password that was set when backup encryption was turned on. iDeviceX keeps the unlocked keys in memory only while the backup is open.",
+        "This backup is encrypted. Enter the password that was set when backup encryption was turned on for the device. iDeviceX keeps the unlocked keys in memory only while the backup is open.",
+      details: forgotPassword,
       fields: [
         { key: "pw", label: "Backup password", type: "password" },
         { key: "remember", label: `Remember the password in ${store}`, type: "checkbox" },

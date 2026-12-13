@@ -5,6 +5,7 @@
   import { Archive, FolderOpen, FolderSearch, Lock, RotateCcw, Trash2 } from "@lucide/svelte";
   import { api, bytes, errText, fileManager, trashName, when, type BackupEntry, type DeviceSummary } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
+  import { forgotPassword } from "../lib/help";
 
   let {
     backups,
@@ -63,6 +64,7 @@
       title: `Restore ${target.name}?`,
       body: `All content and settings on ${target.name} are replaced with the backup of ${b.device_name} from ${when(b.date)}. Turn off Find My on the device first. The backup itself is not changed.${saved ? ` Leave the password empty to use the one saved in ${store}.` : ""}`,
       fields,
+      details: b.encrypted ? forgotPassword : undefined,
       confirm: "Restore",
       danger: true,
     });

@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { api, errText, when, type DeviceSummary, type RestoreKind } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
+  import { help } from "../lib/help";
 
   let { id, deviceName, date, onClose }: { id: string; deviceName: string; date: number; onClose: () => void } = $props();
 
@@ -102,6 +103,7 @@
       </select>
       {#if needsPassword}
         <label class="pw">Backup password of {target?.name} <input type="password" bind:value={password} autocomplete="off" /></label>
+        <button class="link" onclick={help.forgotPassword}>Forgot it?</button>
       {/if}
     </div>
     <ol class="steps t-2">
@@ -166,6 +168,16 @@
     display: flex;
     gap: 8px;
     margin-left: auto;
+  }
+  .link {
+    border: none;
+    background: none;
+    padding: 0;
+    color: var(--accent);
+    cursor: pointer;
+    font: inherit;
+    font-size: 13px;
+    text-decoration: underline;
   }
   .small {
     font-size: 12px;

@@ -1,4 +1,5 @@
 // Help actions shared by Settings and the macOS Help menu: View Logs, Report a Problem and Licences.
+// Also the help for a forgotten backup password, shown in every backup password prompt.
 
 import { api, errText, fileManager, type AppInfo } from "./api";
 import { ui } from "./ui.svelte";
@@ -6,7 +7,21 @@ import { ui } from "./ui.svelte";
 /** The first line the licence generator writes, so a missing file (served as the app page) is spotted. */
 const LICENCES_HEADER = "iDeviceX third-party licences";
 
+/** What to do when the backup password of a device is not known. The "details" of a password prompt. */
+export const forgotPassword = {
+  summary: "Forgot the password?",
+  text: `The backup password belongs to the iPhone or iPad, not to iDeviceX. It may have been set long ago in iTunes or Finder, or by a work or school profile. The device encrypts every backup with it until encryption is turned off.
+
+To remove the password, on the device open Settings > General > Transfer or Reset iPhone > Reset > Reset All Settings. This keeps your data, photos and apps, but resets settings such as Wi-Fi passwords, the wallpaper and the Home Screen layout. Then back up again in iDeviceX.
+
+Backups made with the old password can only be opened or restored with that password.`,
+};
+
 export const help = {
+  forgotPassword() {
+    ui.ask({ title: "Forgot the backup password?", body: forgotPassword.text, confirm: "Close", cancel: null });
+  },
+
   async viewLogs(info: AppInfo | null) {
     try {
       await api.viewLogs();

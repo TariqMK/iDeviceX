@@ -136,6 +136,18 @@ To change the password, select **Change password**. Backups already made keep th
 > [!WARNING]
 > Keep the backup password somewhere safe. Without it, an encrypted backup cannot be restored.
 
+#### A backup asks for a password you did not set
+
+The backup password belongs to the device, not to iDeviceX. It may have been set long ago in iTunes or Finder, or by a work or school profile. The device then encrypts every backup with it, whichever app makes the backup. The **Backup** tab shows a note when this is the case and no password is saved.
+
+If you do not know the password, remove it on the device:
+
+1. Open **Settings > General > Transfer or Reset iPhone > Reset > Reset All Settings**.
+2. In iDeviceX, back up the device again.
+
+> [!NOTE]
+> **Reset All Settings** keeps your data, photos and apps. It resets settings such as Wi-Fi passwords, the wallpaper and the Home Screen layout. Backups made with the old password can still only be opened with that password.
+
 ### Restore a backup
 
 1. Select **Backups** in the sidebar, or the **Backup** tab of a device.
