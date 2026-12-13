@@ -1,4 +1,4 @@
-![iDeviceX. Back up, browse and manage your iPhone.](assets/banner.png)
+![iDeviceX. Back up, browse and manage your iPhone or iPad.](assets/banner.png)
 
 Back up, browse and manage your iPhone or iPad from a Windows, Mac or Linux computer. Works offline. No tracking.
 
