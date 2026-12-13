@@ -157,8 +157,8 @@
               <button class="btn quiet" title="Export a copy" aria-label="Export a copy" onclick={() => exportCopy(b)}>
                 <Archive size={16} strokeWidth={1.5} />
               </button>
-              <button class="btn quiet" onclick={() => (ui.browse = b)}><FolderOpen size={16} strokeWidth={1.5} />Open</button>
-              <button class="btn quiet" onclick={() => restore(b)}><RotateCcw size={16} strokeWidth={1.5} />Restore</button>
+              <button class="btn quiet" title="Browse the messages, photos and files in this backup" onclick={() => (ui.browse = b)}><FolderOpen size={16} strokeWidth={1.5} />Open</button>
+              <button class="btn quiet" title="Restore this backup to a connected device" onclick={() => restore(b)}><RotateCcw size={16} strokeWidth={1.5} />Restore</button>
               <button class="btn quiet" title={`Move to ${trashName}`} aria-label={`Move to ${trashName}`} onclick={() => remove(b)}>
                 <Trash2 size={16} strokeWidth={1.5} />
               </button>
