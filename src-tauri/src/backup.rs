@@ -421,7 +421,16 @@ pub fn list(roots: &[PathBuf]) -> BackupList {
             }
         }
         for dev in subdirs(&root.join(SNAPSHOTS)).unwrap_or_default() {
+            // The latest backup of this device, if it finished. Each backup is saved as a
+            // version straight away, so its newest version is the same backup: list it once.
+            let latest = dev
+                .file_name()
+                .map(|n| root.join(n))
+                .filter(|c| entry_for(c, "current").is_some_and(|e| e.complete));
             for v in subdirs(&dev).unwrap_or_default() {
+                if latest.as_deref().is_some_and(|c| same_backup(c, &v)) {
+                    continue;
+                }
                 if let Some(mut e) = entry_for(&v, "version") {
                     // Versions are named by the time they were saved.
                     e.complete = true;
@@ -445,6 +454,16 @@ pub fn list(roots: &[PathBuf]) -> BackupList {
     }
     out.backups.sort_by_key(|b| std::cmp::Reverse(b.date));
     out
+}
+
+/// True when two backup folders hold the same backup: the same "Last Backup Date" in Info.plist.
+fn same_backup(a: &Path, b: &Path) -> bool {
+    let saved = |d: &Path| {
+        read_plist(&d.join("Info.plist"))?
+            .get("Last Backup Date")?
+            .as_date()
+    };
+    saved(a).is_some_and(|x| Some(x) == saved(b))
 }
 
 /// Total size of a folder in bytes.
@@ -782,6 +801,39 @@ mod tests {
         assert!(kinds.contains(&"version"));
         assert!(check_known(&cur, &roots).is_ok());
         assert!(check_known(&root.path().join("other"), &roots).is_err());
+    }
+
+    #[test]
+    fn listing_shows_the_latest_backup_once() {
+        let root = tempfile::tempdir().unwrap();
+        let cur = root.path().join("abc");
+        std::fs::create_dir_all(&cur).unwrap();
+        let info = |secs: u64| {
+            let mut d = Dictionary::new();
+            d.insert("Device Name".into(), Value::String("Phone".into()));
+            d.insert("Target Identifier".into(), Value::String("abc".into()));
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+            d.insert("Last Backup Date".into(), Value::Date(t.into()));
+            d
+        };
+        let snaps = root.path().join(SNAPSHOTS).join("abc");
+        let never = CancellationToken::new();
+        // An earlier backup, saved as a version, then the latest one, saved the same way.
+        write_plist_atomic(&cur.join("Info.plist"), info(1_000)).unwrap();
+        link_tree(&cur, &snaps.join("2026-01-01 10.00.00"), &never, &|_| {}).unwrap();
+        std::fs::remove_file(cur.join("Info.plist")).unwrap();
+        write_plist_atomic(&cur.join("Info.plist"), info(2_000)).unwrap();
+        link_tree(&cur, &snaps.join("2026-01-02 10.00.00"), &never, &|_| {}).unwrap();
+        let roots = [root.path().to_path_buf()];
+        let kinds = |l: BackupList| -> Vec<String> { l.backups.iter().map(|b| b.kind.clone()).collect() };
+        // Latest, plus the earlier version only.
+        assert_eq!(kinds(list(&roots)), ["current", "version"]);
+
+        // A cancelled backup leaves Latest incomplete: its last complete version is listed again.
+        let mut st = Dictionary::new();
+        st.insert("SnapshotState".into(), Value::String("uploading".into()));
+        write_plist_atomic(&cur.join("Status.plist"), st).unwrap();
+        assert_eq!(kinds(list(&roots)), ["current", "version", "version"]);
     }
 
     fn sample_backup(root: &Path) -> BackupEntry {
