@@ -181,7 +181,7 @@ pub async fn list_devices() -> Result<Vec<DeviceSummary>, String> {
             } else {
                 name
             },
-            model: model_name(&product),
+            model: model_label(&product),
             ios_version: version,
             connection: if usb { "USB".into() } else { "Wi-Fi".into() },
             paired,
@@ -562,6 +562,31 @@ pub fn model_name(product: &str) -> String {
         "iPhone17,1" => "iPhone 16 Pro",
         "iPhone17,2" => "iPhone 16 Pro Max",
         "iPhone17,5" => "iPhone 16e",
+        "iPad7,11" | "iPad7,12" => "iPad (7th generation)",
+        "iPad11,6" | "iPad11,7" => "iPad (8th generation)",
+        "iPad12,1" | "iPad12,2" => "iPad (9th generation)",
+        "iPad13,18" | "iPad13,19" => "iPad (10th generation)",
+        "iPad15,7" | "iPad15,8" => "iPad (A16)",
+        "iPad11,1" | "iPad11,2" => "iPad mini (5th generation)",
+        "iPad14,1" | "iPad14,2" => "iPad mini (6th generation)",
+        "iPad16,1" | "iPad16,2" => "iPad mini (A17 Pro)",
+        "iPad11,3" | "iPad11,4" => "iPad Air (3rd generation)",
+        "iPad13,1" | "iPad13,2" => "iPad Air (4th generation)",
+        "iPad13,16" | "iPad13,17" => "iPad Air (5th generation)",
+        "iPad14,8" | "iPad14,9" => "iPad Air 11-inch (M2)",
+        "iPad14,10" | "iPad14,11" => "iPad Air 13-inch (M2)",
+        "iPad15,3" | "iPad15,4" => "iPad Air 11-inch (M3)",
+        "iPad15,5" | "iPad15,6" => "iPad Air 13-inch (M3)",
+        "iPad8,1" | "iPad8,2" | "iPad8,3" | "iPad8,4" => "iPad Pro 11-inch (1st generation)",
+        "iPad8,5" | "iPad8,6" | "iPad8,7" | "iPad8,8" => "iPad Pro 12.9-inch (3rd generation)",
+        "iPad8,9" | "iPad8,10" => "iPad Pro 11-inch (2nd generation)",
+        "iPad8,11" | "iPad8,12" => "iPad Pro 12.9-inch (4th generation)",
+        "iPad13,4" | "iPad13,5" | "iPad13,6" | "iPad13,7" => "iPad Pro 11-inch (3rd generation)",
+        "iPad13,8" | "iPad13,9" | "iPad13,10" | "iPad13,11" => "iPad Pro 12.9-inch (5th generation)",
+        "iPad14,3" | "iPad14,4" => "iPad Pro 11-inch (4th generation)",
+        "iPad14,5" | "iPad14,6" => "iPad Pro 12.9-inch (6th generation)",
+        "iPad16,3" | "iPad16,4" => "iPad Pro 11-inch (M4)",
+        "iPad16,5" | "iPad16,6" => "iPad Pro 13-inch (M4)",
         _ => "",
     };
     if !name.is_empty() {
@@ -570,6 +595,17 @@ pub fn model_name(product: &str) -> String {
         "Unknown model".into()
     } else {
         product.to_string()
+    }
+}
+
+/// The model name with its model code, such as "iPad Pro 11-inch (3rd generation) (iPad13,4)".
+/// Unknown codes are shown as they are.
+pub fn model_label(product: &str) -> String {
+    let name = model_name(product);
+    if product.is_empty() || name == product {
+        name
+    } else {
+        format!("{name} ({product})")
     }
 }
 
@@ -634,6 +670,10 @@ mod tests {
         assert_eq!(model_name("iPhone15,2"), "iPhone 14 Pro");
         assert_eq!(model_name("iPad99,9"), "iPad99,9");
         assert_eq!(model_name(""), "Unknown model");
+        assert_eq!(model_name("iPad13,4"), "iPad Pro 11-inch (3rd generation)");
+        assert_eq!(model_label("iPad13,4"), "iPad Pro 11-inch (3rd generation) (iPad13,4)");
+        assert_eq!(model_label("iPad99,9"), "iPad99,9");
+        assert_eq!(model_label(""), "Unknown model");
     }
 
     #[test]

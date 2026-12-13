@@ -1,6 +1,6 @@
 // Creates, lists, restores and deletes device backups, and keeps hard-linked versions of each backup.
 
-use crate::device::{friendly, model_name, provider, s, session};
+use crate::device::{friendly, model_label, model_name, provider, s, session};
 use crate::ops::{CANCELLED, Reporter};
 use idevice::{
     IdeviceError, IdeviceService,
@@ -386,7 +386,7 @@ fn entry_for(dir: &Path, kind: &str) -> Option<BackupEntry> {
         model: if product.is_empty() {
             String::new()
         } else {
-            model_name(&product)
+            model_label(&product)
         },
         ios_version: s(&info, "Product Version").unwrap_or_default(),
         date,
