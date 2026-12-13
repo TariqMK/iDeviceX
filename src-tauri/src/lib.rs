@@ -193,9 +193,16 @@ async fn list_devices() -> R<Vec<device::DeviceSummary>> {
     device::list_devices().await
 }
 
+/// Reads the Overview page. Sends an "overview-step" event with what is being read now.
 #[tauri::command]
-async fn device_overview(udid: String) -> R<device::Overview> {
-    device::overview(&udid).await
+async fn device_overview(app: AppHandle, udid: String) -> R<device::Overview> {
+    let step = |message: &str| {
+        let _ = app.emit(
+            "overview-step",
+            serde_json::json!({ "udid": udid, "message": message }),
+        );
+    };
+    device::overview(&udid, step).await
 }
 
 #[tauri::command]

@@ -1,7 +1,9 @@
 <!-- Device overview: storage and battery gauges, device details and export of the details. -->
 <script lang="ts">
+  import { onDestroy } from "svelte";
+  import { listen } from "@tauri-apps/api/event";
   import { save } from "@tauri-apps/plugin-dialog";
-  import { Check, Copy, FileText, Pencil, RefreshCw } from "@lucide/svelte";
+  import { Check, Copy, FileText, LoaderCircle, Pencil, RefreshCw } from "@lucide/svelte";
   import { api, bytes, errText, type Overview } from "../lib/api";
   import { ui } from "../lib/ui.svelte";
 
@@ -10,8 +12,26 @@
   let error = $state("");
   let loading = $state(true);
 
+  // What the device is being asked for now, and since when, so a slow step can say so.
+  const SLOW_MS = 10_000;
+  let step = $state("Connecting to the device…");
+  let stepSince = $state(Date.now());
+  let now = $state(Date.now());
+  let slow = $derived(loading && now - stepSince >= SLOW_MS);
+  const tick = setInterval(() => (now = Date.now()), 1000);
+  const unStep = listen<{ udid: string; message: string }>("overview-step", (e) => {
+    if (e.payload.udid !== udid) return;
+    step = e.payload.message;
+    stepSince = Date.now();
+  });
+  onDestroy(() => {
+    clearInterval(tick);
+    unStep.then((f) => f());
+  });
+
   async function load() {
     loading = true;
+    stepSince = now = Date.now();
     try {
       o = await api.overview(udid);
       error = "";
@@ -21,6 +41,13 @@
     loading = false;
   }
   load();
+
+  let kind = $derived(o?.product_type.startsWith("iPad") ? "iPad" : o?.product_type.startsWith("iPhone") ? "iPhone" : "device");
+  // "storage, free space and battery health"
+  let missingText = $derived.by(() => {
+    const m = o?.missing ?? [];
+    return m.length < 2 ? (m[0] ?? "") : `${m.slice(0, -1).join(", ")} and ${m[m.length - 1]}`;
+  });
 
   let used = $derived(o?.storage_total != null && o.storage_free != null ? o.storage_total - o.storage_free : null);
   let usedPct = $derived(o?.storage_total && used != null ? (used / o.storage_total) * 100 : 0);
@@ -87,12 +114,21 @@
   }
 </script>
 
-{#if error}
+{#if error && !loading}
   <p class="notice bad">{error}</p>
   <button class="btn" style="margin-top: 12px" onclick={load}><RefreshCw size={16} strokeWidth={1.5} />Try again</button>
 {:else if !o}
-  <p class="t-2">Reading the device…</p>
+  <p class="t-2 status" role="status"><LoaderCircle size={16} strokeWidth={1.5} class="spin" />{step}</p>
+  {#if slow}
+    <p class="t-muted hint">The device is taking longer than usual to answer. Unlock it and keep it connected.</p>
+  {/if}
 {:else}
+  {#if o.missing.length && !loading}
+    <div class="notice missing">
+      <span>Could not read {missingText}. This happens when the {kind} is locked or busy. Unlock it, then select Try again.</span>
+      <button class="btn" onclick={load}><RefreshCw size={16} strokeWidth={1.5} />Try again</button>
+    </div>
+  {/if}
   <div class="grid">
     <section class="card plate">
       <div class="plate-head">
@@ -161,6 +197,23 @@
 {/if}
 
 <style>
+  .status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .hint {
+    margin-top: 8px;
+  }
+  .missing {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .missing span {
+    flex: 1;
+  }
   .grid {
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);

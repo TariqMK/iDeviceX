@@ -26,6 +26,7 @@
     storage_free: 91.4e9,
     battery: { level: 76, charging: false, health_percent: 91, cycle_count: 287, design_capacity: 3274, full_capacity: 2979 },
     backup_encrypted: true,
+    missing: [],
   };
 
   const backupRoot = "/Users/alex/iDeviceX-data/Backups";

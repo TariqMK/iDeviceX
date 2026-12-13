@@ -306,23 +306,96 @@ pub struct Overview {
     pub storage_free: Option<u64>,
     pub battery: Battery,
     pub backup_encrypted: Option<bool>,
+    /// Parts the device did not give in time or refused, for example "storage". The
+    /// device is usually locked or busy when this is not empty.
+    pub missing: Vec<String>,
 }
 
-pub async fn overview(udid: &str) -> Result<Overview, String> {
-    let p = provider(udid).await?;
-    let mut ld = session(&p).await?;
-    let all = match ld.get_value(None, None).await.map_err(friendly)? {
+/// Time limit for connecting and reading the device details. The page has nothing to
+/// show without them, so this step fails when the device does not answer.
+pub const DETAILS_LIMIT: Duration = Duration::from_secs(45);
+/// Time limit for each optional step (storage, free space, battery health). A slow step
+/// is left out so the rest of the page still shows.
+pub const PART_LIMIT: Duration = Duration::from_secs(15);
+
+/// Runs one step of the Overview with a time limit, and logs how long it took.
+/// The error is the device's error, or a note that the time ran out.
+pub async fn timed<T, E: std::fmt::Display>(
+    name: &str,
+    limit: Duration,
+    fut: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, String> {
+    let start = std::time::Instant::now();
+    log::info!("Overview: {name} started");
+    let r = match tokio::time::timeout(limit, fut).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err(format!("no answer within {} s", limit.as_secs())),
+    };
+    let ms = start.elapsed().as_millis();
+    match &r {
+        Ok(_) => log::info!("Overview: {name} finished in {ms} ms"),
+        Err(e) => log::warn!("Overview: {name} failed after {ms} ms: {e}"),
+    }
+    r
+}
+
+/// Reads the Overview page. `step` is called with a line saying what is being read now.
+pub async fn overview(udid: &str, step: impl Fn(&str)) -> Result<Overview, String> {
+    step("Connecting to the device…");
+    let connect = async {
+        let p = provider(udid).await?;
+        let ld = session(&p).await?;
+        Ok::<_, String>((p, ld))
+    };
+    let (p, mut ld) = timed("connect", DETAILS_LIMIT, connect)
+        .await
+        .map_err(slow)?;
+
+    step("Reading the device details…");
+    let details = async { ld.get_value(None, None).await.map_err(friendly) };
+    let all = match timed("device details", DETAILS_LIMIT, details)
+        .await
+        .map_err(slow)?
+    {
         Value::Dictionary(d) => d,
         _ => plist::Dictionary::new(),
     };
-    let dict = |v: Result<Value, IdeviceError>| match v {
-        Ok(Value::Dictionary(d)) => d,
-        _ => plist::Dictionary::new(),
+
+    // Storage, charge and backup settings come from the same lockdown session. If it runs out
+    // of time part way, a late answer could be read as the next one, so all three are left out.
+    step("Reading storage and battery charge…");
+    let domains = async {
+        let disk = ld.get_value(None, Some("com.apple.disk_usage")).await;
+        let batt = ld.get_value(None, Some("com.apple.mobile.battery")).await;
+        let backup = ld.get_value(None, Some("com.apple.mobile.backup")).await;
+        Ok::<_, std::convert::Infallible>((disk, batt, backup))
     };
-    let disk = dict(ld.get_value(None, Some("com.apple.disk_usage")).await);
+    let mut missing = Vec::new();
+    let mut dict = |part: &str, v: Result<Value, IdeviceError>| match v {
+        Ok(Value::Dictionary(d)) => d,
+        Ok(_) => plist::Dictionary::new(),
+        Err(e) => {
+            log::warn!("Overview: the device refused {part}: {e}");
+            if part != "backup settings" {
+                missing.push(part.to_string());
+            }
+            plist::Dictionary::new()
+        }
+    };
+    let (disk, batt, backup) = match timed("storage and charge", PART_LIMIT, domains).await {
+        Ok((d, b, k)) => (
+            dict("storage", d),
+            dict("battery charge", b),
+            dict("backup settings", k),
+        ),
+        Err(_) => {
+            missing.push("storage".to_string());
+            missing.push("battery charge".to_string());
+            Default::default()
+        }
+    };
     log::info!("Disk usage from device: {}", disk_numbers(&disk));
-    let batt = dict(ld.get_value(None, Some("com.apple.mobile.battery")).await);
-    let backup = dict(ld.get_value(None, Some("com.apple.mobile.backup")).await);
 
     let product = s(&all, "ProductType").unwrap_or_default();
     let mut o = Overview {
@@ -350,40 +423,67 @@ pub async fn overview(udid: &str) -> Result<Overview, String> {
             ..Default::default()
         },
         backup_encrypted: b(&backup, "WillEncrypt"),
+        missing,
     };
 
     // Free space comes from the file system (AFC). The lockdown figures count
     // purgeable space (iCloud-optimised photos, caches) as free, so they can be
     // tens of GB higher than the free space shown on the device.
-    let fs_free = match AfcClient::connect(&p).await {
-        Ok(mut afc) => afc
-            .get_device_info()
-            .await
-            .ok()
-            .map(|i| i.free_bytes as u64),
-        Err(_) => None,
+    step("Reading free space…");
+    let afc = async {
+        let mut afc = AfcClient::connect(&p).await?;
+        afc.get_device_info().await
     };
+    let fs_free = timed("free space", PART_LIMIT, afc)
+        .await
+        .ok()
+        .map(|i| i.free_bytes as u64);
     log::info!("Free space from the file system: {fs_free:?}");
     o.storage_free = free_space(fs_free, &disk);
+    if o.storage_free.is_none() && !o.missing.iter().any(|m| m == "storage") {
+        o.missing.push("free space".to_string());
+    }
 
     // Battery health comes from the power source in the I/O Registry.
-    if let Ok(mut diag) = DiagnosticsRelayClient::connect(&p).await
-        && let Ok(Some(reg)) = diag.ioregistry(None, None, Some("IOPMPowerSource")).await
-    {
-        let v = Value::Dictionary(reg);
-        let design = find_n(&v, "DesignCapacity");
-        let full =
-            find_n(&v, "NominalChargeCapacity").or_else(|| find_n(&v, "AppleRawMaxCapacity"));
-        o.battery.cycle_count = find_n(&v, "CycleCount");
-        o.battery.design_capacity = design;
-        o.battery.full_capacity = full;
-        o.battery.health_percent = find_n(&v, "MaximumCapacityPercent").or(match (full, design) {
-            (Some(f), Some(d)) if d > 0 => Some(((f * 100) / d).min(100)),
-            _ => None,
-        });
+    step("Reading battery health…");
+    let health = async {
+        let mut diag = DiagnosticsRelayClient::connect(&p).await?;
+        let reg = diag.ioregistry(None, None, Some("IOPMPowerSource")).await;
         let _ = diag.goodbye().await;
+        reg
+    };
+    match timed("battery health", PART_LIMIT, health).await {
+        Ok(Some(reg)) => {
+            let v = Value::Dictionary(reg);
+            let design = find_n(&v, "DesignCapacity");
+            let full =
+                find_n(&v, "NominalChargeCapacity").or_else(|| find_n(&v, "AppleRawMaxCapacity"));
+            o.battery.cycle_count = find_n(&v, "CycleCount");
+            o.battery.design_capacity = design;
+            o.battery.full_capacity = full;
+            o.battery.health_percent = find_n(&v, "MaximumCapacityPercent").or(match (full, design)
+            {
+                (Some(f), Some(d)) if d > 0 => Some(((f * 100) / d).min(100)),
+                _ => None,
+            });
+        }
+        Ok(None) => {}
+        Err(_) => o.missing.push("battery health".to_string()),
     }
     Ok(o)
+}
+
+/// The error for a required Overview step: a plain sentence when the device ran out of time,
+/// otherwise the device's own error.
+pub fn slow(e: String) -> String {
+    if e.starts_with("no answer within") {
+        format!(
+            "The device did not answer within {} seconds. Unlock it and keep it connected, then select Try again.",
+            DETAILS_LIMIT.as_secs()
+        )
+    } else {
+        e
+    }
 }
 
 pub async fn rename(udid: &str, name: &str) -> Result<(), String> {
@@ -476,6 +576,29 @@ pub fn model_name(product: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn timed_gives_up_on_a_device_that_does_not_answer() {
+        let start = std::time::Instant::now();
+        let never = std::future::pending::<Result<(), String>>();
+        let r = timed("test", Duration::from_millis(50), never).await;
+        assert_eq!(r, Err("no answer within 0 s".to_string()));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn timed_passes_answers_and_errors_through() {
+        let ok = timed("test", PART_LIMIT, async { Ok::<_, String>(7) }).await;
+        assert_eq!(ok, Ok(7));
+        let err = timed("test", PART_LIMIT, async { Err::<(), _>("locked") }).await;
+        assert_eq!(err, Err("locked".to_string()));
+    }
+
+    #[test]
+    fn slow_explains_a_timeout_and_keeps_other_errors() {
+        assert!(slow("no answer within 45 s".into()).contains("Unlock it"));
+        assert_eq!(slow("The device is locked.".into()), "The device is locked.");
+    }
 
     #[test]
     fn disk_numbers_lists_only_numbers_sorted() {

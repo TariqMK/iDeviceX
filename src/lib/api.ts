@@ -58,6 +58,8 @@ export type Overview = {
   storage_free: number | null;
   battery: Battery;
   backup_encrypted: boolean | null;
+  /** Parts the device did not give, for example "storage". Usually the device is locked or busy. */
+  missing: string[];
 };
 
 export type Entry = { name: string; path: string; is_dir: boolean; size: number; modified: number };
@@ -217,6 +219,8 @@ export type UpdateInfo = {
   detail: string;
 };
 
+const overviewReads = new Map<string, Promise<Overview>>();
+
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
@@ -228,7 +232,15 @@ export const api = {
   writeTextFile: (path: string, text: string) => invoke<void>("write_text_file", { path, text }),
 
   listDevices: () => invoke<DeviceSummary[]>("list_devices"),
-  overview: (udid: string) => invoke<Overview>("device_overview", { udid }),
+  overview: (udid: string) => {
+    // One read per device at a time: the page can be shown again while a slow read is still running.
+    let p = overviewReads.get(udid);
+    if (!p) {
+      p = invoke<Overview>("device_overview", { udid }).finally(() => overviewReads.delete(udid));
+      overviewReads.set(udid, p);
+    }
+    return p;
+  },
   pair: (udid: string, opId: string) => invoke<void>("pair_device", { udid, opId }),
   unpair: (udid: string) => invoke<void>("unpair_device", { udid }),
   rename: (udid: string, name: string) => invoke<void>("rename_device", { udid, name }),
