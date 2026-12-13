@@ -243,7 +243,6 @@
     grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);
     gap: 16px;
   }
-  .plate,
   .history {
     margin-top: 16px;
   }
@@ -266,6 +265,7 @@
   .small {
     font-size: 12px;
   }
+  .plate,
   .battery {
     padding: 24px;
   }

@@ -71,6 +71,14 @@ async function openBackup(page) {
 }
 
 describe("start", () => {
+  test("both Overview cards have their inner padding", async () => {
+    const { page } = await openApp();
+    const pad = (sel) => page.locator(sel).first().evaluate((el) => getComputedStyle(el).paddingLeft);
+    assert.equal(await pad("section.plate"), "24px", "storage card");
+    assert.equal(await pad("section.battery"), "24px", "battery card");
+    await page.close();
+  });
+
   test("shows the device and its Overview", async () => {
     const { page, errors } = await openApp();
     await page.getByText("Alex's iPhone").first().waitFor();
