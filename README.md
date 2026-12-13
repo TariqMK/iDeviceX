@@ -106,9 +106,9 @@ You can run this instead:
 
 ### Removing it
 
-1. In iDeviceX, open each device, select **Tools**, then **Unpair device**. This removes the pairing from your computer.
+1. In iDeviceX, open each device, select **Tools**, then **Unpair device**. This removes the pairing from your computer. If you turned on **Wi-Fi sync**, turn it off on the device's **Backup** tab first; it is a setting on the device.
 2. Delete the app.
-3. Delete the `iDeviceX-data` folder next to the app. It holds your settings, the log file and, unless you chose another folder, your backups.
+3. Delete the `iDeviceX-data` folder next to the app. It holds your settings, the log file, the battery history and, unless you chose another folder, your backups.
 
 If you saved backup passwords, select **Forget it** on each device's **Backup** tab before you delete the app. Or remove the entries named `iDeviceX backup password` from your system's password store.
 
@@ -483,6 +483,7 @@ flowchart LR
 Safety rules in the code:
 
 - Each backup version is a set of hard links. Before a file is written, its link is removed, so other versions never change.
+- Old versions are removed only after you confirm the list in **Tidy up versions…**, and they go to the Trash. The latest backup of each device is never offered.
 - Restore works on a linked copy of the backup, never on the original.
 - Partial restore changes only its working copy. Every changed file, the file list included, is written as a new file and renamed into place, so linked versions never change.
 - An encrypted backup is decrypted in memory only. Nothing decrypted is written to disk except files you copy out.
