@@ -432,6 +432,16 @@ impl Session {
         if !data.starts_with(b"SQLite format 3\0") {
             return Err("The backup's file list is damaged.".into());
         }
+        // Newer iOS writes Manifest.db in WAL mode. A WAL log beside a plain backup's file list
+        // is applied first; then the header is set to rollback mode, as an in-memory copy in
+        // WAL mode cannot be opened ("unable to open database file").
+        if data.len() >= 100 && (data[18] == 2 || data[19] == 2) {
+            if !encrypted && let Ok(wal) = std::fs::read(root.join("Manifest.db-wal")) {
+                apply_wal(&mut data, &wal);
+            }
+            data[18] = 1;
+            data[19] = 1;
+        }
         let mut db = Connection::open_in_memory().map_err(|e| e.to_string())?;
         let len = data.len();
         db.deserialize_read_exact(MAIN_DB, &data[..], len, !edit)
@@ -490,13 +500,20 @@ impl Session {
     }
 
     pub fn file_count(&self) -> u64 {
-        self.db
+        let n = self
+            .db
             .lock()
             .unwrap()
             .query_row("SELECT COUNT(*) FROM Files WHERE flags = 1", [], |r| {
                 r.get::<_, i64>(0)
-            })
-            .unwrap_or(0) as u64
+            });
+        match n {
+            Ok(n) => n.max(0) as u64,
+            Err(e) => {
+                log::warn!("Could not count the files in the backup's file list: {e}");
+                0
+            }
+        }
     }
 
     fn domains(&self) -> Result<Vec<String>, String> {
@@ -1133,6 +1150,12 @@ pub(crate) mod tests {
 
     thread_local! {
         static SEED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+        static WAL_MANIFEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Makes the next fixtures write Manifest.db marked as WAL mode, as newer iOS does.
+    fn with_wal_manifest(on: bool) {
+        WAL_MANIFEST.with(|w| w.set(on));
     }
 
     /// Runs `f` with fixtures whose class keys differ from the default ones, as two real
@@ -1275,7 +1298,11 @@ pub(crate) mod tests {
                 .unwrap();
             }
         }
-        let db_bytes = std::fs::read(&db_path).unwrap();
+        let mut db_bytes = std::fs::read(&db_path).unwrap();
+        if WAL_MANIFEST.with(|w| w.get()) {
+            db_bytes[18] = 2;
+            db_bytes[19] = 2;
+        }
         std::fs::remove_file(&db_path).unwrap();
 
         let mut manifest = Dictionary::new();
@@ -1412,6 +1439,35 @@ pub(crate) mod tests {
             std::fs::read(dir.path().join(&id[..2]).join(&id)).unwrap(),
             sample()[1].2
         );
+    }
+
+    /// Newer iOS writes Manifest.db in WAL mode (header bytes 18 and 19 are 2). An in-memory copy
+    /// in WAL mode cannot be opened: SQLite says "unable to open database file".
+    #[test]
+    fn reads_a_manifest_in_wal_mode() {
+        for pw in [None, Some("pw")] {
+            let dir = tempfile::tempdir().unwrap();
+            make_backup_as(dir.path(), &sample(), pw, false);
+            let path = dir.path().join("Manifest.db");
+            if pw.is_none() {
+                let mut b = std::fs::read(&path).unwrap();
+                b[18] = 2;
+                b[19] = 2;
+                std::fs::write(&path, b).unwrap();
+            } else {
+                with_wal_manifest(true);
+                make_backup_as(dir.path(), &sample(), pw, false);
+                with_wal_manifest(false);
+            }
+            let s = Session::open(dir.path(), pw).unwrap();
+            assert_eq!(s.file_count(), 6);
+            assert_eq!(s.list("", "").unwrap().len(), 3);
+            check_contents(&s);
+            // A working copy for partial restore saves back a file list that opens again.
+            let e = Session::open_for_edit(dir.path(), pw).unwrap();
+            e.save_manifest().unwrap();
+            assert_eq!(Session::open(dir.path(), pw).unwrap().file_count(), 6);
+        }
     }
 
     #[test]
