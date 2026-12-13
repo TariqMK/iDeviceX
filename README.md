@@ -369,6 +369,8 @@ The workflow runs the tests, works out the next version from the existing tags a
 
 Branch builds: pick any other branch under **Use workflow from** to build a test version of it. It gets a version such as `v1.5.0-new-sync.1`: the next version, the branch name and a build number. **draft** makes a draft release and **public** a pre-release, which anyone can see but is never offered as the latest release or by the update check. When the work is ready, merge the branch into `main` and release from there.
 
+GitHub's macOS (Apple silicon) runners are sometimes full. A build job then waits 15 minutes, runs no steps and is cancelled with "The job was not acquired by Runner". `.github/workflows/retry-release.yml` then re-runs the failed jobs, at most twice, and the release finishes with the same version. It never re-runs a job that failed for another reason, such as a test or build error. If both retries fail, open the run on GitHub and select **Re-run failed jobs**.
+
 The macOS app is not signed or notarised, so users see the warning in [Opening on macOS](#opening-on-macos).
 
 </details>
