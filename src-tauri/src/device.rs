@@ -530,6 +530,14 @@ pub async fn ioregistry_xml(udid: &str) -> Result<Vec<u8>, String> {
 /// Marketing name for a product type such as "iPhone15,2". Unknown types are shown as they are.
 pub fn model_name(product: &str) -> String {
     let name = match product {
+        "iPhone6,1" | "iPhone6,2" => "iPhone 5s",
+        "iPhone7,2" => "iPhone 6",
+        "iPhone7,1" => "iPhone 6 Plus",
+        "iPhone8,1" => "iPhone 6s",
+        "iPhone8,2" => "iPhone 6s Plus",
+        "iPhone8,4" => "iPhone SE (1st generation)",
+        "iPhone9,1" | "iPhone9,3" => "iPhone 7",
+        "iPhone9,2" | "iPhone9,4" => "iPhone 7 Plus",
         "iPhone10,1" | "iPhone10,4" => "iPhone 8",
         "iPhone10,2" | "iPhone10,5" => "iPhone 8 Plus",
         "iPhone10,3" | "iPhone10,6" => "iPhone X",
@@ -562,6 +570,12 @@ pub fn model_name(product: &str) -> String {
         "iPhone17,1" => "iPhone 16 Pro",
         "iPhone17,2" => "iPhone 16 Pro Max",
         "iPhone17,5" => "iPhone 16e",
+        "iPhone18,3" => "iPhone 17",
+        "iPhone18,4" => "iPhone Air",
+        "iPhone18,1" => "iPhone 17 Pro",
+        "iPhone18,2" => "iPhone 17 Pro Max",
+        // From EveryMac's list of model identifiers; Apple publishes only the model numbers (A3447 and others).
+        "iPhone19,4" => "iPhone Duo",
         "iPad7,11" | "iPad7,12" => "iPad (7th generation)",
         "iPad11,6" | "iPad11,7" => "iPad (8th generation)",
         "iPad12,1" | "iPad12,2" => "iPad (9th generation)",
@@ -671,6 +685,10 @@ mod tests {
         assert_eq!(model_name("iPad99,9"), "iPad99,9");
         assert_eq!(model_name(""), "Unknown model");
         assert_eq!(model_name("iPad13,4"), "iPad Pro 11-inch (3rd generation)");
+        assert_eq!(model_name("iPhone9,3"), "iPhone 7");
+        assert_eq!(model_name("iPhone18,2"), "iPhone 17 Pro Max");
+        assert_eq!(model_label("iPhone19,4"), "iPhone Duo (iPhone19,4)");
+        assert_eq!(model_label("iPhone16,1"), "iPhone 15 Pro (iPhone16,1)");
         assert_eq!(model_label("iPad13,4"), "iPad Pro 11-inch (3rd generation) (iPad13,4)");
         assert_eq!(model_label("iPad99,9"), "iPad99,9");
         assert_eq!(model_label(""), "Unknown model");
