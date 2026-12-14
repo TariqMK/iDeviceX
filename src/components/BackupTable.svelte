@@ -134,35 +134,35 @@
         {#each backups as b (b.path)}
           <tr>
             {#if showDevice}
-              <td>{b.device_name}{#if b.model}<span class="model t-muted">{b.model}</span>{/if}</td>
+              <td class="wrap">{b.device_name}{#if b.model}<span class="model t-muted">{b.model}</span>{/if}</td>
             {/if}
-            <td class="num">
+            <td class="num wrap">
               {when(b.date)}
               {#if b.encrypted}<span class="lock" title="Encrypted"><Lock size={14} strokeWidth={1.5} /></span>{/if}
               <span class="sub t-muted">{kindLabel(b)}{b.ios_version ? ` · iOS ${b.ios_version}` : ""}</span>
             </td>
             <td class="right mono t-2">{b.path in sizes ? bytes(sizes[b.path]) : "…"}</td>
-            <td class="right actions">
-              <button class="btn quiet" title={`Show in ${fileManager}`} aria-label={`Show in ${fileManager}`} onclick={() => revealItemInDir(b.path)}>
+            <td class="right actions"><div class="row-actions">
+              <button class="btn quiet sq" title={`Show in ${fileManager}`} aria-label={`Show in ${fileManager}`} onclick={() => revealItemInDir(b.path)}>
                 <FolderSearch size={16} strokeWidth={1.5} />
               </button>
-              <button class="btn quiet" title="Verify" aria-label="Verify" onclick={() => verify(b)}>
+              <button class="btn quiet sq" title="Verify" aria-label="Verify" onclick={() => verify(b)}>
                 <ShieldCheck size={16} strokeWidth={1.5} />
               </button>
               {#if backups.some((o) => o.path !== b.path && o.udid.toLowerCase() === b.udid.toLowerCase())}
-                <button class="btn quiet" title="Compare with another backup" aria-label="Compare" onclick={() => (ui.compare = b)}>
+                <button class="btn quiet sq" title="Compare with another backup" aria-label="Compare" onclick={() => (ui.compare = b)}>
                   <GitCompareArrows size={16} strokeWidth={1.5} />
                 </button>
               {/if}
-              <button class="btn quiet" title="Export a copy" aria-label="Export a copy" onclick={() => exportCopy(b)}>
+              <button class="btn quiet sq" title="Export a copy" aria-label="Export a copy" onclick={() => exportCopy(b)}>
                 <Archive size={16} strokeWidth={1.5} />
               </button>
-              <button class="btn quiet" title="Browse the messages, photos and files in this backup" onclick={() => (ui.browse = b)}><FolderOpen size={16} strokeWidth={1.5} />Open</button>
-              <button class="btn quiet" title="Restore this backup to a connected device" onclick={() => restore(b)}><RotateCcw size={16} strokeWidth={1.5} />Restore</button>
-              <button class="btn quiet" title={`Move to ${trashName}`} aria-label={`Move to ${trashName}`} onclick={() => remove(b)}>
+              <button class="btn quiet" title="Browse the messages, photos and files in this backup" aria-label="Open" onclick={() => (ui.browse = b)}><FolderOpen size={16} strokeWidth={1.5} /><span class="label">Open</span></button>
+              <button class="btn quiet" title="Restore this backup to a connected device" aria-label="Restore" onclick={() => restore(b)}><RotateCcw size={16} strokeWidth={1.5} /><span class="label">Restore</span></button>
+              <button class="btn quiet sq" title={`Move to ${trashName}`} aria-label={`Move to ${trashName}`} onclick={() => remove(b)}>
                 <Trash2 size={16} strokeWidth={1.5} />
               </button>
-            </td>
+            </div></td>
           </tr>
         {/each}
       </tbody>
@@ -181,6 +181,21 @@
   .actions {
     width: 1%;
   }
+  /* The device and date may wrap in a narrow window; the size and buttons stay on one line. */
+  td.wrap {
+    white-space: normal;
+  }
+  .row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 2px;
+  }
+  /* Icon-only buttons are 32 px squares, so all the row's buttons fit beside the date and size. */
+  .sq {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
   /* The model, the type and the iOS version sit on a second line so the buttons fit in a narrow window. */
   .model,
   .sub {
@@ -190,6 +205,18 @@
   }
   .scroll {
     overflow-x: auto;
+    container-type: inline-size;
+  }
+  /* In a narrow window, Open and Restore show only their icons; their tooltips still name them. */
+  @container (max-width: 790px) {
+    .label {
+      display: none;
+    }
+    .row-actions .btn {
+      width: 32px;
+      padding: 0;
+      justify-content: center;
+    }
   }
   .foot {
     font-size: 12px;

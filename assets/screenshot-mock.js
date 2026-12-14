@@ -6,16 +6,16 @@
   const MIN = 60000;
   const DAY = 86400000;
 
-  const device = { udid: "00008120-001A2B3C4D5E6F70", name: "Alex's iPhone", model: "iPhone 15 Pro", ios_version: "26.1", connection: "USB", paired: true };
-  const ipad = { udid: "00008103-000B1C2D3E4F5A60", name: "Kitchen iPad", model: "iPad Air (5th generation)", ios_version: "26.1", connection: "Wi-Fi", paired: true };
+  const device = { udid: "00008120-001A2B3C4D5E6F70", name: "Alex's iPhone", model: "iPhone 18 Pro", ios_version: "27.1", connection: "USB", paired: true };
+  const ipad = { udid: "00008103-000B1C2D3E4F5A60", name: "Kitchen iPad", model: "iPad Air 11-inch (M4)", ios_version: "27.1", connection: "Wi-Fi", paired: true };
 
   const overview = {
     udid: device.udid,
     name: device.name,
     model: device.model,
-    product_type: "iPhone16,1",
-    ios_version: "26.1",
-    build: "23B85",
+    product_type: "iPhone19,2",
+    ios_version: "27.1",
+    build: "24B83",
     serial: "F4KXQ7Y2N1",
     model_number: "MTUX3B/A",
     phone_number: "+44 7700 900456",
@@ -30,11 +30,11 @@
   };
 
   const backupRoot = "/Users/alex/iDeviceX-data/Backups";
-  const B = (over) => Object.assign({ udid: device.udid, device_name: device.name, model: device.model, ios_version: "26.1", encrypted: true, complete: true }, over);
+  const B = (over) => Object.assign({ udid: device.udid, device_name: device.name, model: device.model, ios_version: "27.1", encrypted: true, complete: true }, over);
   const backups = [
     B({ path: `${backupRoot}/${device.udid}`, kind: "current", date: T0 }),
-    B({ path: `${backupRoot}/${device.udid}-2026-11-21`, kind: "version", date: T0 - 7 * DAY, ios_version: "26.1" }),
-    B({ path: `${backupRoot}/${device.udid}-2026-11-07`, kind: "version", date: T0 - 21 * DAY, ios_version: "26.0.1" }),
+    B({ path: `${backupRoot}/${device.udid}-2026-11-21`, kind: "version", date: T0 - 7 * DAY, ios_version: "27.1" }),
+    B({ path: `${backupRoot}/${device.udid}-2026-11-07`, kind: "version", date: T0 - 21 * DAY, ios_version: "27.0.1" }),
     B({ path: `${backupRoot}/${ipad.udid}`, kind: "current", udid: ipad.udid, device_name: ipad.name, model: ipad.model, date: T0 - 3 * DAY, encrypted: false }),
   ];
   const sizes = [54.2e9, 53.8e9, 52.9e9, 18.6e9];
@@ -114,7 +114,7 @@
     app_info: () => ({
       version: VERSION,
       os: "macos",
-      os_version: "macOS 26.1",
+      os_version: "macOS 27.1",
       log_path: "/Users/alex/iDeviceX-data/iDeviceX.log",
       data_dir: "/Users/alex/iDeviceX-data",
       data_error: null,

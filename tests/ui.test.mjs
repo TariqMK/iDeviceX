@@ -98,6 +98,20 @@ describe("backups", () => {
     await page.close();
   });
 
+  test("every backup's buttons fit in the window, down to the 900-px minimum", async () => {
+    const { page } = await openApp();
+    await page.getByRole("button", { name: "Backups" }).click();
+    await page.getByText("Kitchen iPad").first().waitFor();
+    for (const width of [1120, 900]) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.waitForTimeout(100);
+      const card = page.locator(".card.scroll").first();
+      const { inner, needed } = await card.evaluate((el) => ({ inner: el.clientWidth, needed: el.scrollWidth }));
+      assert.ok(needed <= inner, `at ${width} px the table needs ${needed} px but has ${inner} px`);
+    }
+    await page.close();
+  });
+
   test("Verify asks for the password of an encrypted backup when none is saved", async () => {
     const { page } = await openApp({ saved_password: false });
     await page.getByRole("button", { name: "Backups" }).click();
