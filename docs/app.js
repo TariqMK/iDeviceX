@@ -60,10 +60,10 @@ const dateFmt = new Intl.DateTimeFormat("en-US",
 const DAY = 86400000;
 
 const backups = [
-  { dev: "Alex's iPhone", model: "iPhone 15 Pro", date: new Date(2026, 10, 28, 9, 15), ios: "26.1", gb: 54, lock: true },
-  { dev: "Kitchen iPad", model: "iPad Air (5th generation)", date: new Date(2026, 10, 25, 9, 15), ios: "26.1", gb: 19, lock: false },
-  { dev: "Alex's iPhone", model: "iPhone 15 Pro", date: new Date(2026, 10, 21, 9, 15), ios: "26.1", gb: 54, lock: true },
-  { dev: "Alex's iPhone", model: "iPhone 15 Pro", date: new Date(2026, 10, 7, 9, 15), ios: "26.0.1", gb: 53, lock: true },
+  { dev: "Alex's iPhone", model: "iPhone 18 Pro", date: new Date(2026, 10, 28, 9, 15), ios: "27.1", gb: 54, lock: true },
+  { dev: "Kitchen iPad", model: "iPad Air 11-inch (M4)", date: new Date(2026, 10, 25, 9, 15), ios: "27.1", gb: 19, lock: false },
+  { dev: "Alex's iPhone", model: "iPhone 18 Pro", date: new Date(2026, 10, 21, 9, 15), ios: "27.1", gb: 54, lock: true },
+  { dev: "Alex's iPhone", model: "iPhone 18 Pro", date: new Date(2026, 10, 7, 9, 15), ios: "27.0.1", gb: 53, lock: true },
 ];
 let totalBackups = 4;
 
