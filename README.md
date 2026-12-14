@@ -496,6 +496,37 @@ Safety rules in the code:
 
 </details>
 
+<details>
+<summary><strong>When Apple releases a new iPhone, iPad, iOS or iPadOS</strong></summary>
+
+For a new iPhone or iPad:
+
+1. Add its model codes (for example `iPhone19,2`) to `model_name()` in `src-tauri/src/device.rs`, with a test line. Most iPads have one code for Wi-Fi and one for cellular. Some iPhones have one code for the US and one for other countries.
+2. Apple publishes only model numbers (for example A3472), not model codes. Take the codes from [EveryMac](https://everymac.com/devices/by-identifier/all-iphone-model-identifiers.html), [AppleDB](https://appledb.dev) or Xcode's device list. Add a code only when two sources agree.
+
+> [!NOTE]
+> A device that is not in the list still works. The app shows its model code in place of its name.
+
+For a new iOS or iPadOS:
+
+1. Check for a new release of the `idevice` crate that supports it. The crate is pinned and patched in `src-tauri/vendor/idevice`. Read `PATCHED.md` there before you upgrade.
+2. Back up a real device on the new iOS. Open the backup and check every tab.
+3. If a tab shows nothing or fails, check the database it reads for renamed tables or moved files:
+
+   | Tab | Code | File in the backup |
+   |---|---|---|
+   | Messages, Contacts | `backupdata.rs` | `Library/SMS/sms.db`, `Library/AddressBook/AddressBook.sqlitedb` |
+   | Notes | `notes.rs` | `NoteStore.sqlite` (Notes app group) |
+   | Reminders | `reminders.rs` | `Container_v1/Stores/Data-*.sqlite` (Reminders app group) |
+   | Photos | `backupphotos.rs` | `Media/DCIM`, `Media/PhotoData/Photos.sqlite` |
+   | Health | `health.rs` | `Health/healthdb_secure.sqlite` |
+   | Calendars, Calls, Voicemail, Safari | `records.rs` | `Calendar.sqlitedb`, `CallHistory.storedata`, `voicemail.db`, Safari `History.db` and `Bookmarks.db` |
+   | WhatsApp | `whatsapp.rs` | `ChatStorage.sqlite` (changes with WhatsApp updates, not iOS) |
+
+4. Run `cargo test`. The tests use made-up databases, so a pass does not prove the new iOS works. The real backup is the test.
+
+</details>
+
 ## Disclaimer
 
 iDeviceX works, and you can verify its backups. But no single tool should be the only thing standing between you and losing your photos, messages and other data. Cables come loose, disks fail, and software has bugs, this app included.
