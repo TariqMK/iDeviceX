@@ -2,7 +2,10 @@
 
 Back up, browse and manage your iPhone or iPad from a Windows, Mac or Linux computer. Works offline. No tracking.
 
-**Contents:** [What it does](#what-it-does) · [Privacy](#privacy) · [Download](#download) · [How to use](#how-to-use) · [For developers](#for-developers) · [Licence](#licence)
+> [!WARNING]
+> iDeviceX makes working backups, but don't make it your only backup. Keep at least one other copy of what matters, for example in iCloud, Finder or the Apple Devices app, or another program. See [Disclaimer](#disclaimer).
+
+**Contents:** [What it does](#what-it-does) · [Privacy](#privacy) · [Download](#download) · [How to use](#how-to-use) · [For developers](#for-developers) · [Disclaimer](#disclaimer) · [Licence](#licence)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/overview-dark.png">
@@ -492,6 +495,16 @@ Safety rules in the code:
 - The Photos library folders on the device (`DCIM`, `PhotoData`) are read-only.
 
 </details>
+
+## Disclaimer
+
+iDeviceX works, and you can verify its backups. But no single tool should be the only thing standing between you and losing your photos, messages and other data. Cables come loose, disks fail, and software has bugs, this app included.
+
+- Back up the same device another way as well: iCloud Backup, Finder on a Mac, or the Apple Devices app or iTunes on Windows.
+- Keep backups on more than one disk, and at least one copy somewhere other than your computer.
+- Now and then, open or verify a backup to make sure you can get your data back.
+
+iDeviceX is provided as is, without any warranty, as set out in the [licence](LICENSE). You use it at your own risk.
 
 ## Licence
 
