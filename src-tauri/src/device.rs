@@ -596,7 +596,11 @@ pub fn model_name(product: &str) -> String {
         "iPhone18,4" => "iPhone Air",
         "iPhone18,1" => "iPhone 17 Pro",
         "iPhone18,2" => "iPhone 17 Pro Max",
-        // From EveryMac's list of model identifiers; Apple publishes only the model numbers (A3447 and others).
+        "iPhone18,5" => "iPhone 17e",
+        // From EveryMac's list of model identifiers and Xcode's device list; Apple publishes only the
+        // model numbers (A3447 and others). iPhone19,3 is the US 18 Pro Max, iPhone19,7 the others.
+        "iPhone19,2" => "iPhone 18 Pro",
+        "iPhone19,3" | "iPhone19,7" => "iPhone 18 Pro Max",
         "iPhone19,4" => "iPhone Duo",
         "iPad7,11" | "iPad7,12" => "iPad (7th generation)",
         "iPad11,6" | "iPad11,7" => "iPad (8th generation)",
@@ -606,6 +610,7 @@ pub fn model_name(product: &str) -> String {
         "iPad11,1" | "iPad11,2" => "iPad mini (5th generation)",
         "iPad14,1" | "iPad14,2" => "iPad mini (6th generation)",
         "iPad16,1" | "iPad16,2" => "iPad mini (A17 Pro)",
+        "iPad19,1" | "iPad19,2" => "iPad mini (A20 Pro)",
         "iPad11,3" | "iPad11,4" => "iPad Air (3rd generation)",
         "iPad13,1" | "iPad13,2" => "iPad Air (4th generation)",
         "iPad13,16" | "iPad13,17" => "iPad Air (5th generation)",
@@ -613,6 +618,8 @@ pub fn model_name(product: &str) -> String {
         "iPad14,10" | "iPad14,11" => "iPad Air 13-inch (M2)",
         "iPad15,3" | "iPad15,4" => "iPad Air 11-inch (M3)",
         "iPad15,5" | "iPad15,6" => "iPad Air 13-inch (M3)",
+        "iPad16,8" | "iPad16,9" => "iPad Air 11-inch (M4)",
+        "iPad16,10" | "iPad16,11" => "iPad Air 13-inch (M4)",
         "iPad8,1" | "iPad8,2" | "iPad8,3" | "iPad8,4" => "iPad Pro 11-inch (1st generation)",
         "iPad8,5" | "iPad8,6" | "iPad8,7" | "iPad8,8" => "iPad Pro 12.9-inch (3rd generation)",
         "iPad8,9" | "iPad8,10" => "iPad Pro 11-inch (2nd generation)",
@@ -623,6 +630,8 @@ pub fn model_name(product: &str) -> String {
         "iPad14,5" | "iPad14,6" => "iPad Pro 12.9-inch (6th generation)",
         "iPad16,3" | "iPad16,4" => "iPad Pro 11-inch (M4)",
         "iPad16,5" | "iPad16,6" => "iPad Pro 13-inch (M4)",
+        "iPad17,1" | "iPad17,2" => "iPad Pro 11-inch (M5)",
+        "iPad17,3" | "iPad17,4" => "iPad Pro 13-inch (M5)",
         _ => "",
     };
     if !name.is_empty() {
@@ -710,6 +719,11 @@ mod tests {
         assert_eq!(model_name("iPhone9,3"), "iPhone 7");
         assert_eq!(model_name("iPhone18,2"), "iPhone 17 Pro Max");
         assert_eq!(model_label("iPhone19,4"), "iPhone Duo (iPhone19,4)");
+        assert_eq!(model_name("iPhone18,5"), "iPhone 17e");
+        assert_eq!(model_name("iPhone19,7"), "iPhone 18 Pro Max");
+        assert_eq!(model_name("iPad17,4"), "iPad Pro 13-inch (M5)");
+        assert_eq!(model_name("iPad16,10"), "iPad Air 13-inch (M4)");
+        assert_eq!(model_name("iPad19,2"), "iPad mini (A20 Pro)");
         assert_eq!(model_label("iPhone16,1"), "iPhone 15 Pro (iPhone16,1)");
         assert_eq!(model_label("iPad13,4"), "iPad Pro 11-inch (3rd generation) (iPad13,4)");
         assert_eq!(model_label("iPad99,9"), "iPad99,9");
