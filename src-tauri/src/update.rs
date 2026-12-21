@@ -8,6 +8,7 @@ pub const REPOSITORY: &str = "TariqMK/iDeviceX";
 pub const LATEST_URL: &str = "https://api.github.com/repos/TariqMK/iDeviceX/releases/latest";
 pub const RELEASES_PAGE: &str = "https://github.com/TariqMK/iDeviceX/releases";
 const TIMEOUT: Duration = Duration::from_secs(10);
+const CERTIFICATE_MESSAGE: &str = "Can't check GitHub's security certificate. Check the computer's date and time, and any antivirus or VPN that inspects web traffic.";
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -142,6 +143,10 @@ pub fn error_message(status: Option<u16>, reason: &str) -> String {
 
 /// Asks GitHub for the latest release. Certificates are checked by the operating system.
 pub async fn check(current: &str) -> Result<UpdateInfo, String> {
+    fetch(LATEST_URL, current).await
+}
+
+async fn fetch(url: &str, current: &str) -> Result<UpdateInfo, String> {
     // reqwest is built without its own crypto library; use ring, which the app already has.
     // rustls marks ring as lacking post-quantum key exchange; classic TLS is fine for this one request.
     #[allow(deprecated)]
@@ -152,19 +157,44 @@ pub async fn check(current: &str) -> Result<UpdateInfo, String> {
         .build()
         .map_err(|e| error_message(None, &e.to_string()))?;
     let resp = client
-        .get(LATEST_URL)
+        .get(url)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .map_err(|e| error_message(None, &reason(&e)))?;
+        .map_err(|e| request_error(&e))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(error_message(Some(status.as_u16()), ""));
     }
-    let body = resp.bytes().await.map_err(|e| error_message(None, &reason(&e)))?;
+    let body = resp.bytes().await.map_err(|e| request_error(&e))?;
     let data: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| "GitHub sent an answer iDeviceX can't read. Try again later.".to_string())?;
     parse_release(&data, current)
+}
+
+/// The message for a request that got no answer. A refused certificate gets its own, because the
+/// internet connection isn't the problem.
+fn request_error(e: &reqwest::Error) -> String {
+    if is_certificate_error(e) {
+        return CERTIFICATE_MESSAGE.into();
+    }
+    error_message(None, &reason(e))
+}
+
+/// Whether the system refused the site's certificate, looking through every cause of the error.
+fn is_certificate_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cause = Some(e);
+    while let Some(err) = cause {
+        if matches!(err.downcast_ref::<rustls::Error>(), Some(rustls::Error::InvalidCertificate(_))) {
+            return true;
+        }
+        // An io::Error's source() skips the error it wraps, so ask for that one directly.
+        cause = match err.downcast_ref::<std::io::Error>().and_then(|io| io.get_ref()) {
+            Some(inner) => Some(inner),
+            None => err.source(),
+        };
+    }
+    false
 }
 
 /// The deepest cause of a request error, which is the useful part ("dns error", "timed out").
@@ -266,6 +296,42 @@ mod tests {
             error_message(None, "dns error"),
             "Can't reach GitHub: dns error. Check the internet connection."
         );
+    }
+
+    /// A certificate nobody trusts must be refused by the system's check, and the message must
+    /// blame the certificate, not the internet connection.
+    #[tokio::test]
+    async fn untrusted_certificate_is_refused_with_its_own_message() {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(cert.signing_key.serialize_der()).unwrap();
+        #[allow(deprecated)] // See fetch().
+        let config = rustls::ServerConfig::builder_with_provider(rustls::crypto::ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.cert.der().clone()], key)
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://localhost:{}/", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut tls = rustls::ServerConnection::new(config.into()).unwrap();
+            // Fails when the app refuses the certificate, which is what the test wants.
+            let _ = tls.complete_io(&mut socket);
+        });
+        assert_eq!(
+            fetch(&url, "1.0.0").await.unwrap_err(),
+            "Can't check GitHub's security certificate. Check the computer's date and time, and any antivirus or VPN that inspects web traffic."
+        );
+    }
+
+    /// Other connection failures still point at the internet connection.
+    #[tokio::test]
+    async fn refused_connection_blames_the_connection() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let msg = fetch(&format!("https://127.0.0.1:{port}/"), "1.0.0").await.unwrap_err();
+        assert!(msg.starts_with("Can't reach GitHub: "), "{msg}");
+        assert!(msg.ends_with("Check the internet connection."), "{msg}");
     }
 
     /// Reaches the real GitHub API, so it needs the internet: cargo test -- --ignored live

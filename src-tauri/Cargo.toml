@@ -71,6 +71,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 [dev-dependencies]
 tempfile = "3"
+# Makes an untrusted certificate for the update check's test.
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 
 [profile.release]
 codegen-units = 1
